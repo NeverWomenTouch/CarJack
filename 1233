@@ -3356,6 +3356,7 @@ function Library:CreateLibrary(opts)
     
     
     local Config = {}
+    local lastConfigSaveTime = 0
     do
     local Base = sanitize(libraryName)
     local DIR = tostring(opts.ConfigFolder or Library.ConfigFolder or Base)
@@ -3367,10 +3368,51 @@ function Library:CreateLibrary(opts)
         local gmf = (type(makefolder) == "function") and makefolder or nil
         local glf = (type(listfiles) == "function") and listfiles or nil
 
+        local CONFIG_ROOT = DIR .. "/Configs"
+        local function resolveGameConfigFolder()
+            local universeId = tonumber(game.GameId) or 0
+            local identity = universeId > 0 and ("u" .. tostring(universeId)) or ("p" .. tostring(game.PlaceId))
+            local suffix = "__" .. identity
+            if glf then
+                local ok, entries = pcall(glf, CONFIG_ROOT)
+                if ok and type(entries) == "table" then
+                    table.sort(entries)
+                    for _, entry in ipairs(entries) do
+                        local name = tostring(entry):match("([^/\\]+)[/\\]*$")
+                        if name and name:sub(-#suffix) == suffix then
+                            local path = CONFIG_ROOT .. "/" .. name
+                            local isDirectory, exists = true, true
+                            if gif then isDirectory, exists = pcall(gif, path) end
+                            if isDirectory and exists then return path end
+                        end
+                    end
+                end
+            end
+            Library._configGameNames = Library._configGameNames or {}
+            local name = Library._configGameNames[identity]
+            if not name and universeId > 0 then
+                pcall(function()
+                    local response = HttpService:JSONDecode(game:HttpGet("https://games.roblox.com/v1/games?universeIds=" .. tostring(universeId)))
+                    local info = type(response) == "table" and type(response.data) == "table" and response.data[1]
+                    if info and tonumber(info.id) == universeId and type(info.name) == "string" and info.name ~= "" then
+                        name = info.name
+                    end
+                end)
+            end
+            if not name then
+                pcall(function() name = SRV("MarketplaceService"):GetProductInfo(game.PlaceId).Name end)
+            end
+            name = sanitize(name or "Game"):sub(1, 80)
+            if name == "" then name = "Game" end
+            Library._configGameNames[identity] = name
+            return CONFIG_ROOT .. "/" .. name .. suffix
+        end
+        local GAME_CONFIG_DIR = resolveGameConfigFolder()
+
         
         Library._memConfig = Library._memConfig or { files = {}, meta = {} }
         local function memEnsure()
-            local key = DIR
+            local key = GAME_CONFIG_DIR
             Library._memConfig.files[key] = Library._memConfig.files[key] or {}
             Library._memConfig.meta[key] = Library._memConfig.meta[key] or {}
             return key
@@ -3388,10 +3430,12 @@ function Library:CreateLibrary(opts)
         end
 
         local function ensureFolders()
-            if not gif or not gmf then return end
-            if not gif(DIR) then pcall(gmf, DIR) end
-            local cdir = DIR .. "/Configs"
-            if not gif(cdir) then pcall(gmf, cdir) end
+            if not gmf then return end
+            for _, path in ipairs({DIR, CONFIG_ROOT, GAME_CONFIG_DIR}) do
+                local ok, exists = false, false
+                if gif then ok, exists = pcall(gif, path) end
+                if not ok or not exists then pcall(gmf, path) end
+            end
         end
 
         local function atomicWrite(path, content)
@@ -3476,7 +3520,7 @@ function Library:CreateLibrary(opts)
         Library._deserialize = deserialize
 
     
-    local function configsFolder() return DIR .. "/Configs" end
+    local function configsFolder() return GAME_CONFIG_DIR end
     local function filePath(name) return configsFolder() .. "/" .. sanitize(name) .. ".json" end
 
         function Config.Ensure()
@@ -3514,7 +3558,7 @@ function Library:CreateLibrary(opts)
             end
         end
 
-        function Config.Save(name, data)
+        function Config.Save(name, data, autoLoad)
             Config.Ensure()
             local s = sanitize(name or "")
             if s == "" then return false end
@@ -3597,8 +3641,15 @@ function Library:CreateLibrary(opts)
                 end
             end
             
-            local meta = { name = s, lastModified = os.time() }
-            pcall(function() meta.autoLoad = Config.GetAutoLoad(s) end)
+            local stamp = os.time()
+            pcall(function() stamp = DateTime.now().UnixTimestampMillis / 1000 end)
+            stamp = math.max(stamp, lastConfigSaveTime + 0.001)
+            local meta = { name = s, lastModified = stamp, savedAt = stamp }
+            if type(autoLoad) == "boolean" then
+                meta.autoLoad = autoLoad
+            else
+                pcall(function() meta.autoLoad = Config.GetAutoLoad(s) end)
+            end
             pcall(function() meta.path = filePath(s) end)
             
             local orderedControls = {}
@@ -3725,6 +3776,7 @@ function Library:CreateLibrary(opts)
             if MEM_MODE then
                 local key = memEnsure()
                 Library._memConfig.files[key][s] = payload
+                lastConfigSaveTime = stamp
                 Config.RecordSave(s)
                 return true
             end
@@ -3738,18 +3790,11 @@ function Library:CreateLibrary(opts)
             if gif and gmf then pcall(ensureFolders) end
             local okw, err = pcall(function() atomicWrite(path, json) end)
             if not okw then
-                
-                local alt = sanitize(Base) .. "_" .. sanitize(s) .. ".json"
-                local altOk, altErr = pcall(function() atomicWrite(alt, json) end)
-                if not altOk then
-                    cfgErr("[Config] Save failed:", tostring(altErr))
-                    return false
-                end
-                sessionAdd(s)
-                pcall(function() Config.RecordSave(s) end)
-                return true
+                cfgErr("[Config] Save failed:", tostring(err))
+                return false
             end
             sessionAdd(s)
+            lastConfigSaveTime = stamp
             pcall(function() Config.RecordSave(s) end)
             return true
         end
@@ -3799,10 +3844,6 @@ function Library:CreateLibrary(opts)
             end
             local path = filePath(s)
             local ok, raw = pcall(function() return gr(path) end)
-            if not ok or type(raw) ~= "string" or #raw == 0 then
-                local alt = sanitize(Base) .. "_" .. sanitize(s) .. ".json"
-                ok, raw = pcall(function() return gr(alt) end)
-            end
             if ok and type(raw) == "string" and #raw > 0 then
                 local okj, dec = pcall(function() return HttpService:JSONDecode(raw) end)
                 if okj and type(dec) == "table" then
@@ -3858,14 +3899,15 @@ function Library:CreateLibrary(opts)
                 return out
             end
             
-            if glf and gif and gif(configsFolder()) then
+            if glf then
                 local ok, files = pcall(function() return glf(configsFolder()) end)
                 local out = {}
                 if ok and type(files) == "table" then
                     for _, f in ipairs(files) do
                         local n = f:match("([^/\\]+)$") or f
-                        n = n:gsub("%.json$", "")
-                        if n ~= "" and not n:match("^__") then
+                        local isConfig = n:lower():match("%.json$") ~= nil
+                        n = n:gsub("%.[jJ][sS][oO][nN]$", "")
+                        if isConfig and n ~= "" and not n:match("^__") then
                             local include = true
                             if gr then
                                 local okr, raw = pcall(function() return gr(f) end)
@@ -3901,7 +3943,6 @@ function Library:CreateLibrary(opts)
                 return
             end
             local path = filePath(s)
-            local alt = sanitize(Base) .. "_" .. sanitize(s) .. ".json"
 
             local function tombstone(p)
                 if not gw then return end
@@ -3930,7 +3971,6 @@ function Library:CreateLibrary(opts)
             end
 
             tryDelete(path)
-            tryDelete(alt)
             sessionRemove(s)
             pcall(function() Config.ClearMeta(s) end)
         end
@@ -3944,7 +3984,6 @@ function Library:CreateLibrary(opts)
                 local t = Library._memConfig.files[key][s] or { metadata = {}, values = {} }
                 t.metadata = t.metadata or {}
                 t.metadata.autoLoad = (on == true) or nil
-                t.metadata.lastModified = os.time()
                 Library._memConfig.files[key][s] = t
                 return
             end
@@ -3956,7 +3995,6 @@ function Library:CreateLibrary(opts)
             end
             obj.metadata = obj.metadata or {}
             obj.metadata.autoLoad = (on == true) or nil
-            obj.metadata.lastModified = os.time()
             local okj, json = pcall(function() return HttpService:JSONEncode(obj) end)
             if okj then pcall(function() atomicWrite(path, json) end) end
         end
@@ -3986,8 +4024,8 @@ function Library:CreateLibrary(opts)
                 local key = memEnsure()
                 for name, t in pairs(Library._memConfig.files[key] or {}) do
                     if type(t) == "table" and t.metadata and t.metadata.autoLoad then
-                        local ts = tonumber(t.metadata.lastModified or 0) or 0
-                        if not newest or ts > newest then newest, best = ts, name end
+                        local ts = tonumber(t.metadata.savedAt or t.metadata.lastModified or 0) or 0
+                        if not newest or ts > newest or (ts == newest and name > best) then newest, best = ts, name end
                     end
                 end
                 return best
@@ -3999,8 +4037,8 @@ function Library:CreateLibrary(opts)
                 if ok and type(raw) == "string" and #raw > 0 then
                     local okj, dec = pcall(function() return HttpService:JSONDecode(raw) end)
                     if okj and type(dec) == "table" and dec.metadata and dec.metadata.autoLoad then
-                        local ts = tonumber(dec.metadata.lastModified or 0) or 0
-                        if not newest or ts > newest then newest, best = ts, name end
+                        local ts = tonumber(dec.metadata.savedAt or dec.metadata.lastModified or 0) or 0
+                        if not newest or ts > newest or (ts == newest and name > best) then newest, best = ts, name end
                     end
                 end
             end
@@ -11625,23 +11663,21 @@ function Library:CreateLibrary(opts)
     self._applyConfigValue = applyConfigValue
     
     
-    Window.SaveConfig = function(a, b)
+    Window.SaveConfig = function(a, b, c)
         local name = (type(a) == "string" and a) or (type(b) == "string" and b) or ""
         local safe = sanitize(name or "")
         local low = safe:lower()
         if safe == "" or low == "__meta" or low == "__index" then return false end
         
-        local wasAutoLoad = false
-        pcall(function() wasAutoLoad = Config.GetAutoLoad(safe) end)
+        local autoLoad
+        if type(a) == "string" and type(b) == "boolean" then autoLoad = b end
+        if type(b) == "string" and type(c) == "boolean" then autoLoad = c end
         local ok = false
-        local okCall, res = pcall(function() return Config.Save(safe) end)
+        local okCall, res = pcall(function() return Config.Save(safe, nil, autoLoad) end)
         if okCall and res then
             ok = true
             pcall(function() Config.RecordSave(safe) end)
             
-            if wasAutoLoad then
-                pcall(function() Config.SetAutoLoad(safe, true) end)
-            end
             
         else 
             cfgErr("[Config] Save failed:", res)
@@ -12639,6 +12675,7 @@ function Library:CreateLibrary(opts)
         if not group or type(group) ~= "table" or not group.AddDropdown then return nil end
         local cfgLabel = tostring(opts.Label or "Configs")
         local namePlaceholder = tostring(opts.Placeholder or "MyConfig Name")
+        local autoToggle, nameBox
 
         
         local dd = group:AddDropdown({
@@ -12647,7 +12684,12 @@ function Library:CreateLibrary(opts)
             Default = nil,
             Multi = false,
             Search = true,
-            Placeholder = "Select a config"
+            Placeholder = "Select a config",
+            Callback = function(value)
+                local name = type(value) == "string" and sanitize(value) or ""
+                if autoToggle then autoToggle:Set(Config.GetAutoLoad(name), true) end
+                if nameBox then nameBox:Set(name, true) end
+            end
         })
         local function refreshList()
             local list = Window.ListConfigs() or {}
@@ -12655,7 +12697,7 @@ function Library:CreateLibrary(opts)
         end
 
     
-    local nameBox = group:AddTextbox({ Name = "Config Name", Placeholder = namePlaceholder, Default = "" })
+    nameBox = group:AddTextbox({ Name = "Config Name", Placeholder = namePlaceholder, Default = "" })
 
         
         local createBtn = group:AddButton({ Name = "Create", Compact = true, Callback = function()
@@ -12670,7 +12712,7 @@ function Library:CreateLibrary(opts)
             local safe = sanitize(raw)
             local low = safe:lower()
             if safe == "" or low == "__meta" or low == "__index" then return end
-            local okSave, res = pcall(function() return Window.SaveConfig(safe) end)
+            local okSave, res = pcall(function() return Window.SaveConfig(safe, autoToggle and autoToggle:Get() == true) end)
             if okSave and res then
                 refreshList()
                 task.defer(function()
@@ -12692,17 +12734,14 @@ function Library:CreateLibrary(opts)
             
             local wasAutoLoad = false
             pcall(function() wasAutoLoad = autoToggle and autoToggle.Get and autoToggle:Get() end)
-            local okSave, res = pcall(function() return Window.SaveConfig(safe) end)
+            local okSave, res = pcall(function() return Window.SaveConfig(safe, wasAutoLoad == true) end)
             if okSave and res then
                 refreshList()
                 task.defer(function()
                     pcall(function() dd:Set(safe, true) end)
                     if nameBox and nameBox.Set then nameBox:Set(safe, true) end
                     
-                    if wasAutoLoad then
-                        pcall(function() Config.SetAutoLoad(safe, true) end)
-                        if autoToggle and autoToggle.Set then autoToggle:Set(true, true) end
-                    end
+                    if autoToggle and autoToggle.Set then autoToggle:Set(Config.GetAutoLoad(safe), true) end
                 end)
             end
         end })
@@ -12737,7 +12776,6 @@ function Library:CreateLibrary(opts)
         end })
 
         
-        local autoToggle 
         local refreshBtn = group:AddButton({ Name = "Refresh List", Callback = function()
             refreshList()
             
@@ -12853,7 +12891,6 @@ function Library:CreateLibrary(opts)
             pcall(function()
                 if libRef._configLoadRequested or libRef._unloaded then return end
                 Window.LoadConfig(toLoad)
-                Config.SetAutoLoad(toLoad, true)
                 if Window._lastConfigUI and Window._lastConfigUI.AutoToggle then
                     Window._lastConfigUI.AutoToggle:Set(true, true)
                 end
