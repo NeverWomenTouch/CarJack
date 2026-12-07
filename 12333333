@@ -3324,6 +3324,15 @@ function Library:_registerControl(c)
         end
     end
 end
+function Library:_dispatchConfigCallback(control)
+    if type(control._configNotify) ~= "function" then return end
+    local generation = self._configLoadGeneration
+    task.defer(function()
+        if self._unloaded or self._configLoadGeneration ~= generation then return end
+        local ok, err = pcall(control._configNotify, control)
+        if not ok then warn("Dendrite: config callback failed for " .. tostring(control.id) .. ": " .. tostring(err)) end
+    end)
+end
 function Library:_setValue(id, v, s)
     local c = self._controls[id]
     if not (c and c.Set) then return false end
@@ -3374,6 +3383,13 @@ function Library:CreateLibrary(opts)
             local universeId = tonumber(game.GameId) or 0
             local identity = universeId > 0 and ("u" .. tostring(universeId)) or ("p" .. tostring(game.PlaceId))
             local suffix = "__" .. identity
+            if gr then
+                local ok, registry = pcall(function() return HttpService:JSONDecode(gr(CONFIG_ROOT .. "/__games.json")) end)
+                local saved = ok and type(registry) == "table" and registry[identity]
+                if type(saved) == "string" and saved:sub(-#suffix) == suffix and not saved:find("[/\\]") then
+                    return CONFIG_ROOT .. "/" .. saved
+                end
+            end
             if glf then
                 local ok, entries = pcall(glf, CONFIG_ROOT)
                 if ok and type(entries) == "table" then
@@ -3436,6 +3452,19 @@ function Library:CreateLibrary(opts)
                 local ok, exists = false, false
                 if gif then ok, exists = pcall(gif, path) end
                 if not ok or not exists then pcall(gmf, path) end
+            end
+            if gw and gr then
+                pcall(function()
+                    local registry = {}
+                    local ok, decoded = pcall(function() return HttpService:JSONDecode(gr(CONFIG_ROOT .. "/__games.json")) end)
+                    if ok and type(decoded) == "table" then registry = decoded end
+                    local leaf = GAME_CONFIG_DIR:match("([^/\\]+)$")
+                    local identity = leaf and leaf:match("__(%a%d+)$")
+                    if identity and registry[identity] ~= leaf then
+                        registry[identity] = leaf
+                        gw(CONFIG_ROOT .. "/__games.json", HttpService:JSONEncode(registry))
+                    end
+                end)
             end
         end
 
@@ -3524,6 +3553,19 @@ function Library:CreateLibrary(opts)
     local function configsFolder() return GAME_CONFIG_DIR end
     local function filePath(name) return configsFolder() .. "/" .. sanitize(name) .. ".json" end
     function Config.GetFolder() return configsFolder() end
+    function Config.IsPersistent() Config.Ensure(); return MEM_MODE == false end
+    local function readConfigIndex()
+        local ok, result = pcall(function()
+            return HttpService:JSONDecode(gr(configsFolder() .. "/__index.json"))
+        end)
+        if ok and type(result) == "table" then return result end
+        return {}
+    end
+    local function writeConfigIndex(index)
+        return pcall(function()
+            atomicWrite(configsFolder() .. "/__index.json", HttpService:JSONEncode(index))
+        end)
+    end
 
         function Config.Ensure()
             if MEM_MODE ~= nil then return end
@@ -3546,7 +3588,13 @@ function Library:CreateLibrary(opts)
                 local key = memEnsure()
                 Library._memConfig.meta[key] = Library._memConfig.meta[key] or {}
                 Library._memConfig.meta[key][s] = { lastModified = os.time() }
+                return true
             end
+            local ok, obj = pcall(function() return HttpService:JSONDecode(gr(filePath(s))) end)
+            if not ok or type(obj) ~= "table" then return false end
+            local index = readConfigIndex()
+            index[s] = type(obj.metadata) == "table" and obj.metadata or {}
+            return writeConfigIndex(index)
         end
 
         function Config.ClearMeta(name)
@@ -3557,6 +3605,10 @@ function Library:CreateLibrary(opts)
             if MEM_MODE then
                 local key = memEnsure()
                 if Library._memConfig.meta[key] then Library._memConfig.meta[key][s] = nil end
+            else
+                local index = readConfigIndex()
+                index[s] = nil
+                writeConfigIndex(index)
             end
         end
 
@@ -3779,7 +3831,7 @@ function Library:CreateLibrary(opts)
                 local key = memEnsure()
                 Library._memConfig.files[key][s] = payload
                 lastConfigSaveTime = stamp
-                Config.RecordSave(s)
+                if not Config.RecordSave(s) then return false end
                 return true
             end
             
@@ -3792,12 +3844,12 @@ function Library:CreateLibrary(opts)
             if gif and gmf then pcall(ensureFolders) end
             local okw, err = pcall(function() atomicWrite(path, json) end)
             if not okw then
-                cfgErr("[Config] Save failed:", tostring(err))
+                warn("Dendrite: config write failed at " .. path .. ": " .. tostring(err))
                 return false
             end
             sessionAdd(s)
             lastConfigSaveTime = stamp
-            pcall(function() Config.RecordSave(s) end)
+            if not Config.RecordSave(s) then return false end
             return true
         end
 
@@ -3892,46 +3944,39 @@ function Library:CreateLibrary(opts)
 
         function Config.List()
             Config.Ensure()
+            local names, found = {}, {}
+            local function add(name)
+                if type(name) ~= "string" or name == "" or name:sub(1,2) == "__" or found[name] then return end
+                found[name] = true
+                names[#names+1] = name
+            end
             if MEM_MODE then
                 local key = memEnsure()
-                local out = {}
-                for n in pairs(Library._memConfig.files[key] or {}) do table.insert(out, n) end
-                for n in pairs(SessionIndex) do table.insert(out, n) end
-                table.sort(out)
-                return out
-            end
-            
-            if glf then
-                local ok, files = pcall(function() return glf(configsFolder()) end)
-                local out = {}
-                if ok and type(files) == "table" then
-                    for _, f in ipairs(files) do
-                        local n = f:match("([^/\\]+)$") or f
-                        local isConfig = n:lower():match("%.json$") ~= nil
-                        n = n:gsub("%.[jJ][sS][oO][nN]$", "")
-                        if isConfig and n ~= "" and not n:match("^__") then
-                            local include = true
-                            if gr then
-                                local okr, raw = pcall(function() return gr(f) end)
-                                if okr and type(raw) == "string" and #raw > 0 then
-                                    local okj, dec = pcall(function() return HttpService:JSONDecode(raw) end)
-                                    if okj and type(dec) == "table" and type(dec.metadata) == "table" and dec.metadata.__deleted == true then
-                                        include = false
-                                    end
-                                end
-                            end
-                            if include then table.insert(out, n) end
+                for name, value in pairs(Library._memConfig.files[key]) do
+                    if type(value) == "table" and not (value.metadata and value.metadata.__deleted) then add(name) end
+                end
+            else
+                local candidates = readConfigIndex()
+                for name in pairs(SessionIndex) do candidates[name] = true end
+                if glf then
+                    local ok, paths = pcall(glf, configsFolder())
+                    if ok and type(paths) == "table" then
+                        for _, path in ipairs(paths) do
+                            local leaf = tostring(path):match("([^/\\]+)$")
+                            local name = leaf and leaf:match("^(.-)%.[jJ][sS][oO][nN]$")
+                            if name then candidates[name] = true end
                         end
                     end
                 end
-                table.sort(out)
-                return out
+                for name in pairs(candidates) do
+                    if type(name) == "string" and name:sub(1,2) ~= "__" then
+                        local ok, obj = pcall(function() return HttpService:JSONDecode(gr(filePath(name))) end)
+                        if ok and type(obj) == "table" and not (type(obj.metadata) == "table" and obj.metadata.__deleted) then add(name) end
+                    end
+                end
             end
-            
-            local out = {}
-            for n in pairs(SessionIndex) do table.insert(out, n) end
-            table.sort(out)
-            return out
+            table.sort(names)
+            return names
         end
 
         function Config.Delete(name)
@@ -3999,7 +4044,9 @@ function Library:CreateLibrary(opts)
             obj.metadata.autoLoad = on == true
             local okj, json = pcall(function() return HttpService:JSONEncode(obj) end)
             if not okj then return false end
-            return pcall(atomicWrite, path, json)
+            local written = pcall(atomicWrite, path, json)
+            if not written then return false end
+            return Config.RecordSave(s)
         end
 
         function Config.GetAutoLoad(name)
@@ -5236,6 +5283,10 @@ function Library:CreateLibrary(opts)
                         applyToggleStyle(true)
                     end
                     Toggle:Set(default,true)
+                    Toggle._configNotify = function(self)
+                        if type(cb) == "function" then cb(self:Get()) end
+                        self._signal:Fire(self:Get())
+                    end
                     Library:_registerControl(Toggle)
                     table.insert(Group._controls, Toggle)
                     registerSearch(label)
@@ -5532,6 +5583,9 @@ function Library:CreateLibrary(opts)
                     
                     Slider:Set(default,true)
 
+                    Slider._configNotify = function(self)
+                        if type(cb) == "function" then cb(self:Get()) end
+                    end
                     Library:_registerControl(Slider)
                     table.insert(Group._controls, Slider)
                     registerSearch(label)
@@ -6427,6 +6481,9 @@ function Library:CreateLibrary(opts)
                         end
                     end
                     refreshLabelFromSelection()
+                    Dropdown._configNotify = function(self)
+                        if type(cb) == "function" then cb(self:Get()) end
+                    end
                     Library:_registerControl(Dropdown)
                     table.insert(Group._controls, Dropdown)
                     registerSearch(label)
@@ -6471,6 +6528,9 @@ function Library:CreateLibrary(opts)
                         tw1.Completed:Connect(function() focusBar.BackgroundTransparency = 1 end)
                         T(box.Stroke,0.18,{Transparency = 0.55}):Play()
                     end)
+                    Textbox._configNotify = function(self)
+                        if type(cb) == "function" then cb(self:Get()) end
+                    end
                     Library:_registerControl(Textbox)
                     table.insert(Group._controls, Textbox)
                     registerSearch(label)
@@ -7120,6 +7180,9 @@ function Library:CreateLibrary(opts)
                         end
                     end
                     
+                    Keybind._configNotify = function(self)
+                        if type(cb) == "function" then cb(self:IsDown(), self:Get(), self) end
+                    end
                     Library:_registerControl(Keybind)
                     table.insert(Group._controls, Keybind)
                     registerSearch(label)
@@ -8394,7 +8457,7 @@ function Library:CreateLibrary(opts)
                     function Colorpicker:_getActiveIndex()
                         return activeIndex or 1
                     end
-                    function Colorpicker:_RestoreConfig(value)
+                    function Colorpicker:_RestoreConfig(value, silent)
                         local callback = cb
                         local restoring = Library._restoringConfig
                         Library._restoringConfig = true
@@ -8425,7 +8488,7 @@ function Library:CreateLibrary(opts)
                         cb = callback
                         Library._restoringConfig = restoring
                         if not ok then error(err, 0) end
-                        if type(callback) == "function" then
+                        if not silent and type(callback) == "function" then
                             for i, slot in ipairs(slots) do callback(slot.color, i) end
                         end
                     end
@@ -8480,6 +8543,9 @@ function Library:CreateLibrary(opts)
                         
                     end
 
+                    Colorpicker._configNotify = function(self)
+                        if type(cb) == "function" then for i, slot in ipairs(self._slots) do cb(slot.color, i) end end
+                    end
                     Library:_registerControl(Colorpicker)
                     table.insert(Group._controls, Colorpicker)
                     registerSearch(label)
@@ -9265,6 +9331,9 @@ function Library:CreateLibrary(opts)
                     KeybindToggle._keybindId = keybindId
                     
                     
+                    KeybindToggle._configNotify = function(self)
+                        if type(cb) == "function" then local state = self:Get(); cb(state.Active, state.Key) end
+                    end
                     Library:_registerControl(KeybindToggle)
                     table.insert(Group._controls, KeybindToggle)
                     registerSearch(label)
@@ -11528,26 +11597,27 @@ function Library:CreateLibrary(opts)
     local function applyConfigValue(targetId, ctrl, value)
         if not (ctrl and ctrl.Set) then return false end
         if ctrl._skipConfig == true or ctrl._isThemeControl == true then return true end
-        if ctrl.GetMode and not ctrl.GetToggle and ctrl.SetMode then
-            local mode = type(value) == "table" and value.__ctrl == "Keybind" and value.Mode or ctrl:GetMode()
-            local key = value
-            if type(value) == "table" and value.__ctrl == "Keybind" then key = value.Key end
-            if key == false then key = nil end
-            return pcall(function()
+        local ok, err = pcall(function()
+            if ctrl._slots and type(value) == "table" and (value.__ctrl == "Colorpicker" or value.colors) then
+                ctrl:_RestoreConfig(value, true)
+            elseif ctrl.GetMode and not ctrl.GetToggle and ctrl.SetMode then
+                local mode, key = ctrl:GetMode(), value
+                if type(value) == "table" and value.__ctrl == "Keybind" then mode, key = value.Mode, value.Key end
+                if key == false then key = nil end
                 ctrl:Set(key, true)
                 ctrl._toggleState, ctrl._isActive = false, false
-                ctrl:SetMode(mode, false)
-            end)
+                ctrl:SetMode(mode, true)
+            else
+                local applied, reason = libRef:_setValue(targetId, value, true)
+                if not applied then error(reason or "Setter failed", 0) end
+            end
+        end)
+        if ok then
+            libRef:_dispatchConfigCallback(ctrl)
+        else
+            warn("Dendrite: unable to restore " .. tostring(targetId) .. ": " .. tostring(err))
         end
-
-        if ctrl._slots and type(value) == "table" and (value.__ctrl == "Colorpicker" or value.colors) then
-            return pcall(ctrl._RestoreConfig, ctrl, value)
-        end
-
-        if libRef and libRef._setValue then
-            return libRef:_setValue(targetId, value, false)
-        end
-        return false
+        return ok
     end
 
     self._applyConfigValue = applyConfigValue
@@ -11573,6 +11643,10 @@ function Library:CreateLibrary(opts)
             end
         end
         if autoLoad == nil then autoLoad = Config.GetAutoLoad(safe) == true end
+        if autoLoad and not Config.IsPersistent() then
+            warn("Dendrite: autoload cannot persist because readfile/writefile are unavailable")
+            return false
+        end
         local ok = false
         local okCall, res = pcall(function() return Config.Save(safe, nil, autoLoad) end)
         if okCall and res then
@@ -12830,6 +12904,11 @@ function Library:CreateLibrary(opts)
     end)
     
     
+    function Window:GetConfigStatus()
+        local pending = 0
+        for _ in pairs(libRef._pendingConfig or {}) do pending = pending + 1 end
+        return {Folder = Config.GetFolder(), Persistent = Config.IsPersistent(), SelectedAutoLoad = Config.MostRecentAutoLoad(), Loaded = libRef._loadedConfigName, PendingControls = pending}
+    end
     function Window:Unload()
         return Library:Unload()
     end
