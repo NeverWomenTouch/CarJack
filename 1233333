@@ -7246,6 +7246,7 @@ function Library:CreateLibrary(opts)
                     local _modeSyncId = tostring(id .. "_mode_" .. math.random(1000000, 9999999))
 
                     local function broadcastColorpickerMode(mode, index)
+                        if Library._restoringConfig then return end
                         if not doSync then return end
                         local bus = Library._globalColorpickerModeSync
                         if not bus or bus.locked then return end
@@ -8392,6 +8393,41 @@ function Library:CreateLibrary(opts)
                     
                     function Colorpicker:_getActiveIndex()
                         return activeIndex or 1
+                    end
+                    function Colorpicker:_RestoreConfig(value)
+                        local callback = cb
+                        local restoring = Library._restoringConfig
+                        Library._restoringConfig = true
+                        cb = nil
+                        local ok, err = pcall(function()
+                            for i, slot in ipairs(slots) do
+                                disableRainbow(i)
+                                disablePulse(i)
+                                local entry = value.slots and value.slots[i]
+                                local color = entry and entry.color or value.colors and value.colors[i]
+                                if color ~= nil then
+                                    color = Library._deserialize(color)
+                                    self:Set(color, i, true)
+                                end
+                                local rainbow = entry and entry.rainbow == true or value.rainbow and value.rainbow[i] == true
+                                local pulse = entry and entry.pulse == true or value.pulse and value.pulse[i] == true
+                                if pulse then enablePulse(i) elseif rainbow then enableRainbow(i) end
+                                slot.hueOffset = tonumber(entry and entry.hueOffset or value.hueOffsets and value.hueOffsets[i]) or 0
+                                slot.pulseHueOffset = tonumber(entry and entry.pulseHueOffset or value.pulseHueOffsets and value.pulseHueOffsets[i]) or 0
+                                if color ~= nil then self:Set(color, i, true) end
+                                updateSlotUI(i)
+                            end
+                            if open and slots[activeIndex] then
+                                setCheckbox(slots[activeIndex].rainbow == true)
+                                setPulseCheckbox(slots[activeIndex].pulse == true)
+                            end
+                        end)
+                        cb = callback
+                        Library._restoringConfig = restoring
+                        if not ok then error(err, 0) end
+                        if type(callback) == "function" then
+                            for i, slot in ipairs(slots) do callback(slot.color, i) end
+                        end
                     end
                     function Colorpicker:Get(index)
                         if index then return self._slots[index] and self._slots[index].color end
@@ -11504,157 +11540,8 @@ function Library:CreateLibrary(opts)
             end)
         end
 
-        if type(value) == 'table' and (value.__ctrl == 'Colorpicker' or value.colors) then
-            local okOuter = pcall(function()
-                local function applyOnce()
-                    local colors = {}
-                    if type(value.slots) == 'table' then
-                        for i = 1, #value.slots do
-                            local slotEntry = value.slots[i]
-                            if slotEntry then
-                                colors[i] = slotEntry.color
-                            end
-                        end
-                    elseif type(value.colors) == 'table' then
-                        colors = value.colors
-                    end
-
-                    local decColors = {}
-                    for i = 1, #colors do
-                        local raw = colors[i]
-                        local okd, dc = false, nil
-                        if type(raw) == 'table' or type(raw) == 'string' then
-                            if deserialize then
-                                okd, dc = pcall(function() return deserialize(raw) end)
-                            end
-                        elseif typeof and typeof(raw) == 'Color3' then
-                            okd, dc = true, raw
-                        end
-                        if okd and dc ~= nil then
-                            decColors[i] = dc
-                        end
-                    end
-
-                    if libRef and libRef._setValue then
-                        local ok = libRef:_setValue(targetId, decColors, false)
-                        if not ok then error("Unable to restore colorpicker " .. tostring(targetId)) end
-                    end
-
-                    if ctrl and ctrl._slots and type(ctrl._slots) == 'table' then
-                        for i = 1, #ctrl._slots do
-                            local slot = ctrl._slots[i]
-                            local c = decColors[i] or decColors[1] or (slot and slot.color)
-                            if c then
-                                local okc, h, s, v = pcall(function() return Color3.toHSV(c) end)
-                                if okc and h then slot.hsv = { h, s, v } end
-                                slot.color = c
-                                pcall(function() if slot.fill then slot.fill.BackgroundColor3 = c end end)
-                            end
-                            if type(value.hueOffsets) == 'table' then slot.hueOffset = value.hueOffsets[i] or slot.hueOffset end
-                            if type(value.pulseHueOffsets) == 'table' then slot.pulseHueOffset = value.pulseHueOffsets[i] or slot.pulseHueOffsets end
-                        end
-                    end
-
-                    local function ensure_sync_ids(slot, mode)
-                        if not slot then return end
-                        if not (ctrl and ctrl._doSync == true) then return end
-                        if mode == 'rainbow' then
-                            if not slot._syncId then
-                                slot._syncId = tostring(targetId .. "_rgb_" .. tostring(math.random(1000000, 9999999)))
-                                Library._globalRGBSync.listeners = Library._globalRGBSync.listeners or {}
-                                Library._globalRGBSync.listeners[slot._syncId] = function(syncColor, sourceId)
-                                    if not slot.rainbow or sourceId == slot._syncId then return end
-                                    local ok, h, s, v = pcall(function() return Color3.toHSV(syncColor) end)
-                                    if ok and h then slot.hsv = { h, s, v } end
-                                    slot.color = syncColor
-                                    pcall(function() if slot.fill then slot.fill.BackgroundColor3 = syncColor end end)
-                                    if type(ctrl._cb) == 'function' then pcall(ctrl._cb, syncColor, tonumber(slot._index)) end
-                                end
-                            end
-                        elseif mode == 'pulse' then
-                            if not slot._pulseSyncId then
-                                slot._pulseSyncId = tostring(targetId .. "_pulse_" .. tostring(math.random(1000000, 9999999)))
-                                Library._globalPulseSync.listeners = Library._globalPulseSync.listeners or {}
-                                Library._globalPulseSync.listeners[slot._pulseSyncId] = function(syncColor, sourceId)
-                                    if not slot.pulse or sourceId == slot._pulseSyncId then return end
-                                    slot.color = syncColor
-                                    pcall(function() if slot.fill then slot.fill.BackgroundColor3 = syncColor end end)
-                                    if type(ctrl._cb) == 'function' then pcall(ctrl._cb, syncColor, tonumber(slot._index)) end
-                                end
-                            end
-                        end
-                    end
-
-                    if ctrl then
-                        for i = 1, math.max(#(ctrl._slots or {}), 1) do
-                            local wantR = type(value.rainbow) == 'table' and value.rainbow[i]
-                            local wantP = type(value.pulse) == 'table' and value.pulse[i]
-                            if wantR then pcall(function() if ctrl._enableRainbow then ctrl._enableRainbow(i) end end); pcall(function() if ctrl.SetRainbow then ctrl:SetRainbow(true, i) end end) end
-                            if not wantR then pcall(function() if ctrl._disableRainbow then ctrl._disableRainbow(i) end end) end
-                            if wantP then pcall(function() if ctrl._enablePulse then ctrl._enablePulse(i) end end); pcall(function() if ctrl.SetPulse then ctrl:SetPulse(true, i) end end) end
-                            if not wantP then pcall(function() if ctrl._disablePulse then ctrl._disablePulse(i) end end) end
-                            if ctrl._slots and ctrl._slots[i] then
-                                ctrl._slots[i]._index = i
-                                if wantR then ensure_sync_ids(ctrl._slots[i], 'rainbow') end
-                                if wantP then ensure_sync_ids(ctrl._slots[i], 'pulse') end
-                            end
-                        end
-                    end
-
-                    if ctrl and ctrl._slots then
-                        for i = 1, #ctrl._slots do
-                            local slot = ctrl._slots[i]
-                            slot.hueOffset = slot.hueOffset or 0
-                            slot.pulseHueOffset = slot.pulseHueOffset or 0
-                            if type(value.rainbow) == 'table' and value.rainbow[i] == true and not slot.rainbowHook and rainbowAdd then
-                                slot.rainbow = true
-                                slot.rainbowHook = rainbowAdd(function(h)
-                                    local s = math.max(0.8, (slot.hsv and slot.hsv[2]) or 1)
-                                    local v = math.max(0.7, (slot.hsv and slot.hsv[3]) or 1)
-                                    local hh = (h + (slot.hueOffset or 0)) % 1
-                                    slot.hsv = { hh, s, v }
-                                    local c = luvRainbow(hh, s, v)
-                                    slot.color = c
-                                    pcall(function() if slot.fill then slot.fill.BackgroundColor3 = c end end)
-                                    if Library and Library._globalRGBSync then Library._globalRGBSync.color = c end
-                                    if type(ctrl._cb) == 'function' then pcall(ctrl._cb, c, i) end
-                                end)
-                            end
-                            if type(value.pulse) == 'table' and value.pulse[i] == true and not slot.pulseHook and rainbowAdd then
-                                slot.pulse = true
-                                slot.pulseHook = rainbowAdd(function(h)
-                                    local s = math.max(0.8, (slot.hsv and slot.hsv[2]) or 1)
-                                    local baseV = math.max(0.7, (slot.hsv and slot.hsv[3]) or 1)
-                                    local hh = (h + (slot.pulseHueOffset or 0)) % 1
-                                    local dt = (Library and Library._rainbowBus and Library._rainbowBus.dt) or tick()
-                                    local pulseT = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(dt * 4))
-                                    local c = luvPulse(hh, s, baseV, pulseT)
-                                    slot.hsv = { hh, s, baseV }
-                                    slot.color = c
-                                    pcall(function() if slot.fill then slot.fill.BackgroundColor3 = c end end)
-                                    if Library and Library._globalPulseSync then Library._globalPulseSync.color = c end
-                                    if type(ctrl._cb) == 'function' then pcall(ctrl._cb, c, i) end
-                                end)
-                            end
-                        end
-                    end
-
-                    local hooked = false
-                    if ctrl and ctrl._slots then
-                        for i = 1, #ctrl._slots do
-                            local s = ctrl._slots[i]
-                            if (value.rainbow and value.rainbow[i] and s and s.rainbowHook) or (value.pulse and value.pulse[i] and s and s.pulseHook) then
-                                hooked = true
-                                break
-                            end
-                        end
-                    end
-                    return hooked
-                end
-
-                applyOnce()
-            end)
-            return okOuter
+        if ctrl._slots and type(value) == "table" and (value.__ctrl == "Colorpicker" or value.colors) then
+            return pcall(ctrl._RestoreConfig, ctrl, value)
         end
 
         if libRef and libRef._setValue then
@@ -11928,13 +11815,6 @@ function Library:CreateLibrary(opts)
                 end
                 if loadedWindowSize or loadedWindowPos or loadedKeybindSize or loadedKeybindPos or loadedRadarSize or loadedRadarPos or loadedWatermark or loadedMobile then
                     reapplyFromCache()
-                    task.spawn(function()
-                        for i=1,20 do
-                            task.wait(0.06)
-                            if libRef._configLoadGeneration ~= generation or libRef._unloaded then return end
-                            reapplyFromCache()
-                        end
-                    end)
                 end
             end
         end
@@ -12913,31 +12793,18 @@ function Library:CreateLibrary(opts)
     end
     
     
-    task.spawn(function()
-        local toLoad = nil
-        for attempt = 1, 12 do
-            task.wait(attempt == 1 and 0.05 or 0.12)
-            local ok, result = pcall(Config.MostRecentAutoLoad)
-            if not ok then
-                warn("Dendrite: autoload discovery failed in " .. Config.GetFolder() .. ": " .. tostring(result))
-                return
-            end
-            toLoad = result
-            if toLoad and type(toLoad) == "string" and #toLoad > 0 then
-                break
-            end
+    local function autoLoadConfig()
+        if libRef._configLoadRequested or libRef._unloaded then return end
+        local ok, name = pcall(Config.MostRecentAutoLoad)
+        if not ok then
+            warn("Dendrite: autoload discovery failed in " .. Config.GetFolder() .. ": " .. tostring(name))
+            return
         end
-        if toLoad and type(toLoad) == "string" and #toLoad > 0 then
-            local ok, err = pcall(function()
-                if libRef._configLoadRequested or libRef._unloaded then return end
-                Window.LoadConfig(toLoad)
-                if Window._lastConfigUI and Window._lastConfigUI.AutoToggle then
-                    Window._lastConfigUI.AutoToggle:Set(true, true)
-                end
-            end)
-            if not ok then warn("Dendrite: autoload failed for " .. toLoad .. ": " .. tostring(err)) end
-        end
-    end)
+        if type(name) ~= "string" or name == "" then return end
+        local loaded, err = pcall(Window.LoadConfig, name)
+        if not loaded then warn("Dendrite: autoload failed for " .. name .. ": " .. tostring(err)) end
+    end
+    autoLoadConfig()
 
     task.spawn(function()
         task.wait(0.05)
