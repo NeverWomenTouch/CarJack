@@ -3523,6 +3523,7 @@ function Library:CreateLibrary(opts)
     
     local function configsFolder() return GAME_CONFIG_DIR end
     local function filePath(name) return configsFolder() .. "/" .. sanitize(name) .. ".json" end
+    function Config.GetFolder() return configsFolder() end
 
         function Config.Ensure()
             if MEM_MODE ~= nil then return end
@@ -3645,11 +3646,11 @@ function Library:CreateLibrary(opts)
             local stamp = os.time()
             pcall(function() stamp = DateTime.now().UnixTimestampMillis / 1000 end)
             stamp = math.max(stamp, lastConfigSaveTime + 0.001)
-            local meta = { name = s, lastModified = stamp, savedAt = stamp }
+            local meta = { name = s, lastModified = stamp, savedAt = stamp, autoLoad = false }
             if type(autoLoad) == "boolean" then
                 meta.autoLoad = autoLoad
             else
-                pcall(function() meta.autoLoad = Config.GetAutoLoad(s) end)
+                meta.autoLoad = Config.GetAutoLoad(s) == true
             end
             pcall(function() meta.path = filePath(s) end)
             
@@ -3803,7 +3804,7 @@ function Library:CreateLibrary(opts)
         function Config.Load(name)
             Config.Ensure()
             local s = sanitize(name or "")
-            if s == "" then return {} end
+            if s == "" then return nil end
             if MEM_MODE then
                 local key = memEnsure()
                 local t = Library._memConfig.files[key][s]
@@ -3841,7 +3842,7 @@ function Library:CreateLibrary(opts)
                     sessionAdd(s)
                     return out
                 end
-                return {}
+                return nil
             end
             local path = filePath(s)
             local ok, raw = pcall(function() return gr(path) end)
@@ -3886,7 +3887,7 @@ function Library:CreateLibrary(opts)
                     end
                 end
             end
-            return {}
+            return nil
         end
 
         function Config.List()
@@ -3985,7 +3986,7 @@ function Library:CreateLibrary(opts)
                 local t = Library._memConfig.files[key][s]
                 if type(t) ~= "table" then return false end
                 if type(t.metadata) ~= "table" then t.metadata = {} end
-                t.metadata.autoLoad = (on == true) or nil
+                t.metadata.autoLoad = on == true
                 Library._memConfig.files[key][s] = t
                 return true
             end
@@ -3995,7 +3996,7 @@ function Library:CreateLibrary(opts)
             local decoded, obj = pcall(function() return HttpService:JSONDecode(raw) end)
             if not decoded or type(obj) ~= "table" then return false end
             if type(obj.metadata) ~= "table" then obj.metadata = {} end
-            obj.metadata.autoLoad = (on == true) or nil
+            obj.metadata.autoLoad = on == true
             local okj, json = pcall(function() return HttpService:JSONEncode(obj) end)
             if not okj then return false end
             return pcall(atomicWrite, path, json)
@@ -11674,15 +11675,30 @@ function Library:CreateLibrary(opts)
         local autoLoad
         if type(a) == "string" and type(b) == "boolean" then autoLoad = b end
         if type(b) == "string" and type(c) == "boolean" then autoLoad = c end
+        if autoLoad == nil then
+            local ui = Window._lastConfigUI
+            if ui and ui.AutoToggle then
+                local selected = ui.Dropdown and ui.Dropdown:Get()
+                if not selected or selected == "" then selected = ui.NameBox and ui.NameBox:Get() end
+                if type(selected) == "string" and sanitize(selected) == safe then
+                    autoLoad = ui.AutoToggle:Get() == true
+                end
+            end
+        end
+        if autoLoad == nil then autoLoad = Config.GetAutoLoad(safe) == true end
         local ok = false
         local okCall, res = pcall(function() return Config.Save(safe, nil, autoLoad) end)
         if okCall and res then
+            if Config.GetAutoLoad(safe) ~= autoLoad then
+                warn("Dendrite: autoload state verification failed for " .. safe)
+                return false
+            end
             ok = true
             pcall(function() Config.RecordSave(safe) end)
             
             
         else 
-            cfgErr("[Config] Save failed:", res)
+            warn("Dendrite: config save failed for " .. safe .. ": " .. tostring(res))
         end
         return ok
     end
@@ -11691,12 +11707,14 @@ function Library:CreateLibrary(opts)
         local safe = sanitize(name or "")
         local low = safe:lower()
         if safe == "" or low == "__meta" or low == "__index" then return end
-        libRef._configLoadRequested = true
         libRef._configLoadGeneration = (libRef._configLoadGeneration or 0) + 1
         local generation = libRef._configLoadGeneration
         local okLoad, data = pcall(function() return Config.Load(safe) end)
-        if not okLoad then return end
-        if type(data) ~= 'table' then return end
+        if not okLoad or type(data) ~= 'table' then
+            warn("Dendrite: unable to load config " .. safe .. " from " .. Config.GetFolder())
+            return false
+        end
+        libRef._configLoadRequested = true
         if libRef._configLoadGeneration ~= generation then return end
         libRef._pendingConfig = {}
         local applied = 0
@@ -12899,19 +12917,25 @@ function Library:CreateLibrary(opts)
         local toLoad = nil
         for attempt = 1, 12 do
             task.wait(attempt == 1 and 0.05 or 0.12)
-            pcall(function() toLoad = Config.MostRecentAutoLoad() end)
+            local ok, result = pcall(Config.MostRecentAutoLoad)
+            if not ok then
+                warn("Dendrite: autoload discovery failed in " .. Config.GetFolder() .. ": " .. tostring(result))
+                return
+            end
+            toLoad = result
             if toLoad and type(toLoad) == "string" and #toLoad > 0 then
                 break
             end
         end
         if toLoad and type(toLoad) == "string" and #toLoad > 0 then
-            pcall(function()
+            local ok, err = pcall(function()
                 if libRef._configLoadRequested or libRef._unloaded then return end
                 Window.LoadConfig(toLoad)
                 if Window._lastConfigUI and Window._lastConfigUI.AutoToggle then
                     Window._lastConfigUI.AutoToggle:Set(true, true)
                 end
             end)
+            if not ok then warn("Dendrite: autoload failed for " .. toLoad .. ": " .. tostring(err)) end
         end
     end)
 
