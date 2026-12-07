@@ -3345,6 +3345,7 @@ function Library:CreateLibrary(opts)
 
     self._pendingConfig = {}
     self._configLoadRequested = false
+    self._loadedConfigName = nil
     self._configLoadGeneration = (self._configLoadGeneration or 0) + 1
     self._unloaded = false
     
@@ -3978,25 +3979,26 @@ function Library:CreateLibrary(opts)
         function Config.SetAutoLoad(name, on)
             Config.Ensure()
             local s = sanitize(name or "")
-            if s == "" then return end
+            if s == "" then return false end
             if MEM_MODE then
                 local key = memEnsure()
-                local t = Library._memConfig.files[key][s] or { metadata = {}, values = {} }
-                t.metadata = t.metadata or {}
+                local t = Library._memConfig.files[key][s]
+                if type(t) ~= "table" then return false end
+                if type(t.metadata) ~= "table" then t.metadata = {} end
                 t.metadata.autoLoad = (on == true) or nil
                 Library._memConfig.files[key][s] = t
-                return
+                return true
             end
             local path = filePath(s)
-            local obj = {}
             local ok, raw = pcall(function() return gr(path) end)
-            if ok and type(raw) == "string" and #raw > 0 then
-                pcall(function() obj = HttpService:JSONDecode(raw) or {} end)
-            end
-            obj.metadata = obj.metadata or {}
+            if not ok or type(raw) ~= "string" or #raw == 0 then return false end
+            local decoded, obj = pcall(function() return HttpService:JSONDecode(raw) end)
+            if not decoded or type(obj) ~= "table" then return false end
+            if type(obj.metadata) ~= "table" then obj.metadata = {} end
             obj.metadata.autoLoad = (on == true) or nil
             local okj, json = pcall(function() return HttpService:JSONEncode(obj) end)
-            if okj then pcall(function() atomicWrite(path, json) end) end
+            if not okj then return false end
+            return pcall(atomicWrite, path, json)
         end
 
         function Config.GetAutoLoad(name)
@@ -4023,7 +4025,7 @@ function Library:CreateLibrary(opts)
                 local newest, best
                 local key = memEnsure()
                 for name, t in pairs(Library._memConfig.files[key] or {}) do
-                    if type(t) == "table" and t.metadata and t.metadata.autoLoad then
+                    if type(t) == "table" and type(t.metadata) == "table" and t.metadata.autoLoad == true and not t.metadata.__deleted then
                         local ts = tonumber(t.metadata.savedAt or t.metadata.lastModified or 0) or 0
                         if not newest or ts > newest or (ts == newest and name > best) then newest, best = ts, name end
                     end
@@ -4036,7 +4038,7 @@ function Library:CreateLibrary(opts)
                 local ok, raw = pcall(function() return gr(filePath(name)) end)
                 if ok and type(raw) == "string" and #raw > 0 then
                     local okj, dec = pcall(function() return HttpService:JSONDecode(raw) end)
-                    if okj and type(dec) == "table" and dec.metadata and dec.metadata.autoLoad then
+                    if okj and type(dec) == "table" and type(dec.metadata) == "table" and dec.metadata.autoLoad == true and not dec.metadata.__deleted then
                         local ts = tonumber(dec.metadata.savedAt or dec.metadata.lastModified or 0) or 0
                         if not newest or ts > newest or (ts == newest and name > best) then newest, best = ts, name end
                     end
@@ -5208,7 +5210,7 @@ function Library:CreateLibrary(opts)
                         end
                     end
 
-                    Toggle = { id = id, _value = default, _signal = Signal(), _row = row }
+                    Toggle = { id = id, _value = default, _signal = Signal(), _row = row, _skipConfig = o.SkipConfig == true }
                     function Toggle:Get() return self._value end
                     function Toggle:Set(v, silent)
                         v = (v == true)
@@ -5278,7 +5280,7 @@ function Library:CreateLibrary(opts)
                             end)
                         end)
                     end)
-                    local Button = { id = ("%s/%s/%s/%s/%s"):format(Window.Name, Category.Name, Page.Name, Group.Name, label) }
+                    local Button = { id = ("%s/%s/%s/%s/%s"):format(Window.Name, Category.Name, Page.Name, Group.Name, label), _skipConfig = o.SkipConfig == true }
                     Library:_registerControl(Button)
                     table.insert(Group._controls, Button)
                     registerSearch(label)
@@ -5612,7 +5614,7 @@ function Library:CreateLibrary(opts)
                     local activeIndex = 1
                     local searchUpdateVersion = 0
                     local lastAppliedSearch = nil
-                    local Dropdown = { id = id, _value = default, _values = {}, _options = {}, _filtered = {}, _itemMap = {}, _onOpen = nil, _onClose = nil, _multi = isMulti, _clickGate = false, _emptyLabel = nil }
+                    local Dropdown = { id = id, _value = default, _values = {}, _options = {}, _filtered = {}, _itemMap = {}, _onOpen = nil, _onClose = nil, _multi = isMulti, _clickGate = false, _emptyLabel = nil, _skipConfig = o.SkipConfig == true }
                     
                     local getMouseGuiPosition
 
@@ -6446,7 +6448,7 @@ function Library:CreateLibrary(opts)
                         Create("UIPadding", {PaddingLeft = UDim.new(0,6), PaddingRight = UDim.new(0,6)})
                     })
                     local focusBar = Create("Frame", {BackgroundColor3 = Theme.Accent, BorderSizePixel = 0, Size = UDim2.new(0,0,0,2), AnchorPoint = Vector2.new(0,1), Position = UDim2.new(0,0,1,0), BackgroundTransparency = 1, Parent = box})
-                    local Textbox = { id = id, _value = default, _row = row }
+                    local Textbox = { id = id, _value = default, _row = row, _skipConfig = o.SkipConfig == true }
                     function Textbox:Get() return box and box.Text or self._value end
                     function Textbox:Set(v, silent) v = tostring(v or "") self._value = v box.Text = v if not silent and type(cb)=="function" then pcall(cb,v) end end
                     
@@ -11732,6 +11734,13 @@ function Library:CreateLibrary(opts)
                 end
             end
         end
+        libRef._loadedConfigName = safe
+        local configUI = Window._lastConfigUI
+        if configUI then
+            if configUI.Dropdown then configUI.Dropdown:Set(safe, true) end
+            if configUI.NameBox then configUI.NameBox:Set(safe, true) end
+            if configUI.AutoToggle then configUI.AutoToggle:Set(Config.GetAutoLoad(safe) == true, true) end
+        end
         do
             local lib = type(data) == 'table' and (data.__library or data.__layout) or nil
             if type(lib) == 'table' then
@@ -12680,6 +12689,7 @@ function Library:CreateLibrary(opts)
         
         local dd = group:AddDropdown({
             Name = cfgLabel,
+            SkipConfig = true,
             Options = Window.ListConfigs(),
             Default = nil,
             Multi = false,
@@ -12697,10 +12707,10 @@ function Library:CreateLibrary(opts)
         end
 
     
-    nameBox = group:AddTextbox({ Name = "Config Name", Placeholder = namePlaceholder, Default = "" })
+    nameBox = group:AddTextbox({ Name = "Config Name", Placeholder = namePlaceholder, Default = "", SkipConfig = true })
 
         
-        local createBtn = group:AddButton({ Name = "Create", Compact = true, Callback = function()
+        local createBtn = group:AddButton({ Name = "Create", Compact = true, SkipConfig = true, Callback = function()
             local raw = ""
             local okg, tmp = pcall(function() return (nameBox and nameBox.Get and nameBox:Get()) or "" end)
             if okg then raw = tmp end
@@ -12721,7 +12731,7 @@ function Library:CreateLibrary(opts)
                 end)
             end
         end })
-        local saveBtn = group:AddButton({ Name = "Save", Compact = true, Callback = function()
+        local saveBtn = group:AddButton({ Name = "Save", Compact = true, SkipConfig = true, Callback = function()
             local raw = nil
             pcall(function() raw = dd and dd.Get and dd:Get() end)
             if (not raw or raw == "") then pcall(function() raw = nameBox and nameBox.Get and nameBox:Get() end) end
@@ -12745,7 +12755,7 @@ function Library:CreateLibrary(opts)
                 end)
             end
         end })
-        local loadBtn = group:AddButton({ Name = "Load", Compact = true, Callback = function()
+        local loadBtn = group:AddButton({ Name = "Load", Compact = true, SkipConfig = true, Callback = function()
             local raw = nil
             pcall(function() raw = dd and dd.Get and dd:Get() end)
             if (not raw or raw == "") then pcall(function() raw = nameBox and nameBox.Get and nameBox:Get() end) end
@@ -12759,7 +12769,7 @@ function Library:CreateLibrary(opts)
             pcall(function() dd:Set(safe, true) end)
             if nameBox and nameBox.Set then nameBox:Set(safe, true) end
         end })
-        local deleteBtn = group:AddButton({ Name = "Delete", Compact = true, Callback = function()
+        local deleteBtn = group:AddButton({ Name = "Delete", Compact = true, SkipConfig = true, Callback = function()
             local raw = nil
             pcall(function() raw = dd and dd.Get and dd:Get() end)
             if (not raw or raw == "") then pcall(function() raw = nameBox and nameBox.Get and nameBox:Get() end) end
@@ -12776,7 +12786,7 @@ function Library:CreateLibrary(opts)
         end })
 
         
-        local refreshBtn = group:AddButton({ Name = "Refresh List", Callback = function()
+        local refreshBtn = group:AddButton({ Name = "Refresh List", SkipConfig = true, Callback = function()
             refreshList()
             
             local raw = dd:Get()
@@ -12799,11 +12809,15 @@ function Library:CreateLibrary(opts)
         end })
         pcall(function() langDd:Set("English", true) end)
 
-        autoToggle = group:AddToggle({ Name = "Auto Load Config", Default = false, Callback = function(on)
+        autoToggle = group:AddToggle({ Name = "Auto Load Config", Default = false, SkipConfig = true, Callback = function(on)
             local raw = dd:Get()
             local safe = raw and sanitize(raw) or nil
             if not safe or safe == "" then return end
-            pcall(function() Config.SetAutoLoad(safe, on) end)
+            local ok, saved = pcall(function() return Config.SetAutoLoad(safe, on) end)
+            if not ok or saved ~= true then
+                warn("Dendrite: unable to save autoload for " .. safe)
+                if autoToggle then autoToggle:Set(Config.GetAutoLoad(safe) == true, true) end
+            end
         end })
 
         
@@ -12838,6 +12852,9 @@ function Library:CreateLibrary(opts)
         if type(control) == "table" then control._skipConfig = true end
     end
     Window._lastConfigUI = configUI
+    if Library._loadedConfigName then
+        dd:Set(Library._loadedConfigName, true)
+    end
     return configUI
     end
     function Library:QueueApplyTheme(themePatch, fontsPatch, opts)
