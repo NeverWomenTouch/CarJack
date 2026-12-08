@@ -324,6 +324,15 @@ local function Signal()
     }
 end
 local Library = { _windows = {}, _controls = {}, _theme = Theme, _fonts = Fonts, _version = "3.1.0", _searchEntries = {}, Flags = {}, _3dPreviews = {} }
+Library.GlobalChatSettings = {
+    ServerIp = "77.216.221.135",
+    Endpoint = "https://77.216.221.135",
+    CredentialFolder = "DendriteChat",
+    MaxMessages = 150,
+    MaxLength = 500,
+    SendTimeout = 15,
+    Preview = false
+}
 Library.FormatKeyName = FormatKeyName
 Library._globalRGBSync = Library._globalRGBSync or { active = false, listeners = {}, leader = nil, color = nil, phase = nil, s = nil, v = nil }
 Library._globalPulseSync = Library._globalPulseSync or { active = false, listeners = {}, leader = nil, color = nil, phase = nil, s = nil, baseV = nil }
@@ -13423,8 +13432,137 @@ function Library:LibraryKeybind(key)
 end
 
 
-function Library:_createGlobalChat(window, category, options)
+function Library:GetChatAccessKey()
+    local settings = self.GlobalChatSettings or {}
+    if type(settings.GetAccessKey) == "function" then return settings.GetAccessKey() end
+    if type(settings.AccessKey) == "string" and settings.AccessKey ~= "" then return settings.AccessKey end
+    local player = SRV("Players").LocalPlayer
+    if not player or type(readfile) ~= "function" then return nil end
+    local folder = tostring(settings.CredentialFolder or "DendriteChat")
+    local ok, key = pcall(readfile, folder .. "/" .. tostring(player.UserId) .. ".key")
+    if ok and type(key) == "string" then return key:match("^%s*(.-)%s*$") end
+end
+
+function Library:SetChatAccessKey(key, remember)
+    assert(type(key) == "string" and #key == 46 and key:match("^dc_[%w_-]+$"), "Invalid chat credential")
+    self.GlobalChatSettings.AccessKey = key
+    if remember then
+        local player = SRV("Players").LocalPlayer
+        assert(player and type(writefile) == "function", "Saving chat access requires a local player and filesystem support")
+        local folder = tostring(self.GlobalChatSettings.CredentialFolder or "DendriteChat")
+        if type(makefolder) == "function" then pcall(makefolder,folder) end
+        writefile(folder .. "/" .. tostring(player.UserId) .. ".key",key)
+    end
+    return true
+end
+
+function Library:CreateChatTransport(options)
     options = options or {}
+    local endpoint = tostring(options.Endpoint or ""):gsub("/+$", "")
+    local secure = endpoint:match("^https://[%w%.%-]+:?%d*$")
+    local localTest = options.AllowLocalhost == true and (endpoint:match("^http://127%.0%.0%.1:?%d*$") or endpoint:match("^http://localhost:?%d*$"))
+    assert(secure or localTest, "Global chat requires an HTTPS origin")
+    local requester = options.Request or request or http_request or (syn and syn.request) or (http and http.request)
+    assert(type(requester) == "function", "Global chat requires executor HTTP request support")
+    local adapter = {ManagesStatus=true, LastError=nil, _generation=0}
+    local token, expiresAt, authenticating = nil, 0, false
+    local function now() return DateTime.now().UnixTimestampMillis end
+    local function call(path, method, data, authenticated)
+        local headers = {["Content-Type"]="application/json"}
+        if authenticated and token then headers.Authorization="Bearer "..token end
+        local requestData={Url=endpoint..path,Method=method,Headers=headers,Timeout=30}
+        if data then requestData.Body=HttpService:JSONEncode(data) end
+        local ok,response=pcall(requester,requestData)
+        if not ok or type(response)~="table" then return 0,{error="network_unavailable"} end
+        local status=tonumber(response.StatusCode or response.Status) or 0
+        local decoded,result=pcall(function() return HttpService:JSONDecode(response.Body or response.body or "") end)
+        if not decoded or type(result)~="table" then return status,{error="invalid_response"} end
+        return status,result
+    end
+    local function session(generation)
+        if token and expiresAt-now()>30000 then return true end
+        while authenticating and adapter._generation==generation do task.wait(0.05) end
+        if adapter._generation~=generation then return false end
+        if token and expiresAt-now()>30000 then return true end
+        authenticating=true
+        local ok,result=pcall(function()
+            local accessKey=type(options.GetAccessKey)=="function" and options.GetAccessKey() or options.AccessKey
+            if type(accessKey)~="string" or accessKey=="" then error("missing_chat_credential",0) end
+            local status,data=call('/v1/auth','POST',{accessKey=accessKey},false)
+            if status~=200 then error(data.error or "authentication_failed",0) end
+            local player=SRV("Players").LocalPlayer
+            if not player or type(data.profile)~="table" or data.profile.UserId~=player.UserId then error("credential_account_mismatch",0) end
+            if type(data.token)~="string" or not data.token:match("^[%w_-]+$") or #data.token~=43 or type(data.expiresAt)~="number" then error("invalid_session",0) end
+            if adapter._generation~=generation then return false end
+            token,expiresAt=data.token,data.expiresAt
+            return true
+        end)
+        authenticating=false
+        if not ok then adapter.LastError=tostring(result); token=nil; expiresAt=0; return false end
+        return result==true
+    end
+    function adapter:Connect(onMessage,onStatus)
+        self._generation=self._generation+1
+        local generation=self._generation
+        local cursor,failures=0,0
+        onStatus("Connecting")
+        task.spawn(function()
+            while self._generation==generation do
+                local visible=type(options.IsVisible)~="function" or options.IsVisible()
+                if not visible then task.wait(0.5)
+                elseif not session(generation) then
+                    if self._generation~=generation then break end
+                    onStatus("Offline"); failures=math.min(failures+1,5)
+                    task.wait(math.min(30,2^failures)+math.random())
+                else
+                    if self._generation~=generation then break end
+                    onStatus("Connected")
+                    local status,data=call('/v1/messages?after='..string.format('%.0f',cursor)..'&wait=20','GET',nil,true)
+                    if self._generation~=generation then break end
+                    if status==200 and type(data.messages)=="table" and type(data.cursor)=="number" and data.cursor>=0 then
+                        failures=0; self.LastError=nil
+                        for _,message in ipairs(data.messages) do
+                            if self._generation~=generation then break end
+                            onMessage(message)
+                        end
+                        cursor=data.cursor
+                        if #data.messages==0 then task.wait(0.1) end
+                    else
+                        self.LastError=tostring(data.error or "connection_failed")
+                        if status==401 then token=nil; expiresAt=0 end
+                        onStatus("Offline"); failures=math.min(failures+1,5)
+                        task.wait(math.min(30,2^failures)+math.random())
+                    end
+                end
+            end
+        end)
+        return function()
+            if self._generation==generation then self._generation=self._generation+1 end
+            token=nil; expiresAt=0
+        end
+    end
+    function adapter:Send(text,clientId)
+        local generation=self._generation
+        if not session(generation) then return false,self.LastError or "authentication_failed" end
+        local status,data=call('/v1/messages','POST',{text=text,clientId=clientId},true)
+        if status~=200 or type(data.message)~="table" then
+            if status==401 then token=nil; expiresAt=0 end
+            self.LastError=tostring(data.error or "send_failed")
+            return false,self.LastError
+        end
+        return data.message
+    end
+    return adapter
+end
+
+function Library:_createGlobalChat(window, category, options)
+    local supplied = options or {}
+    options = table.clone(self.GlobalChatSettings or {})
+    for key,value in pairs(supplied) do options[key]=value end
+    if options.Preview == true and supplied.Endpoint == nil and supplied.Transport == nil then options.Endpoint=nil end
+    if options.Endpoint and not options.AccessKey and not options.GetAccessKey then
+        options.GetAccessKey=function() return self:GetChatAccessKey() end
+    end
     local Players = SRV("Players")
     assert(type(category) == "table" and type(category.AddSection) == "function", "AddGlobalChat expects a category created with Window:AddCategory")
     local page = category:AddSection({Name = tostring(options.Label or "Global Chat"), Columns = 1})
@@ -13645,7 +13783,7 @@ function Library:_createGlobalChat(window, category, options)
             if self._destroyed or self._generation ~= generation then closeTransport(subscription); return end
             if not ok then self:SetStatus("Offline"); hint.Text = "Connection failed · Try reconnecting"; return end
             self._subscription = subscription
-            if self._status == "Connecting" then self:SetStatus("Connected") end
+            if self._status == "Connecting" and not adapter.ManagesStatus then self:SetStatus("Connected") end
         end)
         return true
     end
@@ -13747,11 +13885,19 @@ function Library:_createGlobalChat(window, category, options)
     end)
     connect(unread.MouseButton1Click,scrollBottom)
     self._globalChats=self._globalChats or {}; self._globalChats[#self._globalChats+1]=chat
-    if options.Preview ~= false and not options.Transport then
+    if options.Preview ~= false and not options.Transport and not options.Endpoint then
         chat:AddMessage({Id="preview-1",UserId=1,Username="builderman",DisplayName="Alex",Text="Anyone around? Just joined.",Timestamp=os.time()-180,Preview=true})
         chat:AddMessage({Id="preview-2",UserId=156,Username="Shedletsky",DisplayName="Sam",Text="Yeah, welcome in. What are you playing?",Timestamp=os.time()-120,Preview=true})
     end
-    if options.Transport then chat:SetTransport(options.Transport) else chat:SetStatus("Preview") end
+    if options.Transport then chat:SetTransport(options.Transport)
+    elseif options.Endpoint then
+        chat:SetTransport(self:CreateChatTransport({Endpoint=options.Endpoint,AccessKey=options.AccessKey,GetAccessKey=options.GetAccessKey,Request=options.Request,AllowLocalhost=options.AllowLocalhost,
+            IsVisible=function()
+                if not page._frame.Visible or owner._unloaded then return false end
+                if category._container and not category._container.Visible then return false end
+                return not owner._rootFrame or owner._rootFrame.Visible
+            end}))
+    else chat:SetStatus("Preview") end
     return chat
 end
 
