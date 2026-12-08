@@ -14093,12 +14093,13 @@ function Library:_createGlobalChat(window, category, options)
     end
     local root = element("Frame", {Name = "DendriteGlobalChat", BackgroundTransparency = 1, Size = UDim2.new(1,-8,1,-4), Position = UDim2.fromOffset(4,2), ClipsDescendants = true}, page._frame, "Bg")
     root:SetAttribute("DendriteNoBgImage", true)
-    local history = element("ScrollingFrame", {Name = "Messages", BackgroundTransparency = 1, Position = UDim2.fromOffset(8,8), Size = UDim2.new(1,-16,1,-60),
+    local history = element("ScrollingFrame", {Name = "Messages", BackgroundTransparency = 1, Position = UDim2.fromOffset(8,8), Size = UDim2.new(1,-16,1,-16),
         CanvasSize = UDim2.fromOffset(0,0), ScrollBarThickness = 2, ScrollBarImageTransparency = 0.25, ScrollingDirection = Enum.ScrollingDirection.Y}, root)
     bind(history, "ScrollBarImageColor3", "Scrollbar")
     local layout = Create("UIListLayout", {Padding = UDim.new(0,10), SortOrder = Enum.SortOrder.LayoutOrder, Parent = history})
     Create("UIPadding", {PaddingLeft = UDim.new(0,4), PaddingRight = UDim.new(0,4), PaddingTop = UDim.new(0,4), PaddingBottom = UDim.new(0,8), Parent = history})
     local scrollRequested = false
+    local historyBottomPadding,requestScrollBottom=56,nil
     local short, hint
     local typingLabel=label(root,"",UDim2.new(0,24,1,-69),UDim2.new(1,-32,0,18),"SubText","Regular",11)
     typingLabel.Name="TypingIndicator"
@@ -14117,8 +14118,10 @@ function Library:_createGlobalChat(window, category, options)
         local active=typingLabel.Visible or replyLabel.Visible or hint and hint.Text~="" or false
         if footerActive==active then return end
         footerActive=active
-        if history.CanvasPosition.Y+history.AbsoluteSize.Y>=layout.AbsoluteContentSize.Y-48 then scrollRequested=true end
-        history.Size=UDim2.new(1,-16,1,active and -84 or -60)
+        local atBottom=history.CanvasPosition.Y+history.AbsoluteSize.Y>=layout.AbsoluteContentSize.Y+historyBottomPadding-48
+        historyBottomPadding=active and 80 or 56
+        history.CanvasSize=UDim2.fromOffset(0,layout.AbsoluteContentSize.Y+historyBottomPadding)
+        if atBottom then scrollRequested=true;if requestScrollBottom then requestScrollBottom() end end
     end
     connect(typingLabel:GetPropertyChangedSignal("Visible"),fitFooter)
     connect(replyLabel:GetPropertyChangedSignal("Visible"),fitFooter)
@@ -14297,9 +14300,13 @@ function Library:_createGlobalChat(window, category, options)
     local unread = element("TextButton", {Visible = false, AutoButtonColor = false, Text = "New messages ↓", TextSize = 11, AnchorPoint = Vector2.new(0.5,1), Position = UDim2.new(0.5,0,1,-79), Size = UDim2.fromOffset(126,24)}, root, "Button")
     corner(unread, 12); stroke(unread); bind(unread, "TextColor3", "Accent"); bind(unread, "Font", "Medium", true)
     local function scrollBottom()
-        history.CanvasPosition = Vector2.new(0, math.max(0, layout.AbsoluteContentSize.Y + 12 - history.AbsoluteSize.Y))
+        history.CanvasPosition = Vector2.new(0, math.max(0, layout.AbsoluteContentSize.Y + historyBottomPadding - history.AbsoluteSize.Y))
         unread.Visible = false
     end
+    requestScrollBottom=function()
+        task.defer(function() if not chat._destroyed and scrollRequested then scrollRequested=false;scrollBottom() end end)
+    end
+    if scrollRequested then requestScrollBottom() end
     local function measure(row)
         if not row.Frame.Parent then return end
         local width = math.max(60, history.AbsoluteSize.X - 88)
@@ -14427,7 +14434,7 @@ function Library:_createGlobalChat(window, category, options)
     function chat:SetBlocked(message,enabled)
         scrollRequested=false
         local original=history.CanvasPosition.Y
-        local atBottom=original+history.AbsoluteSize.Y>=layout.AbsoluteContentSize.Y-48
+        local atBottom=original+history.AbsoluteSize.Y>=layout.AbsoluteContentSize.Y+historyBottomPadding-48
         local anchor,anchorY
         if history.AbsolutePosition then
             for _,row in ipairs(rows) do
@@ -14471,7 +14478,7 @@ function Library:_createGlobalChat(window, category, options)
                 if not row.Frame.AbsolutePosition or not history.AbsolutePosition then return false end
                 scrollRequested=false
                 local offset=history.CanvasPosition.Y+row.Frame.AbsolutePosition.Y-history.AbsolutePosition.Y-12
-                local maximum=math.max(0,layout.AbsoluteContentSize.Y+12-history.AbsoluteSize.Y)
+                local maximum=math.max(0,layout.AbsoluteContentSize.Y+historyBottomPadding-history.AbsoluteSize.Y)
                 T(history,0.25,{CanvasPosition=Vector2.new(0,math.clamp(offset,0,maximum))}):Play()
                 row._jumpVersion=(row._jumpVersion or 0)+1
                 local version=row._jumpVersion
@@ -14518,7 +14525,7 @@ function Library:_createGlobalChat(window, category, options)
             normalized.ReplyTo={Id=short(reply.Id,128),Deleted=reply.Deleted==true,DisplayName=reply.Hidden and "Hidden User" or short(reply.DisplayName or "Hidden User",48),Text=short(reply.Text or "",120),SenderId=reply.SenderId and short(reply.SenderId,128) or nil,UserId=tonumber(reply.UserId),Hidden=reply.Hidden==true}
         end
         if normalized.Hidden then normalized.Username="Hidden User";normalized.DisplayName="Hidden User";name="Hidden User" end
-        local atBottom = history.CanvasPosition.Y + history.AbsoluteSize.Y >= layout.AbsoluteContentSize.Y - 48
+        local atBottom = history.CanvasPosition.Y + history.AbsoluteSize.Y >= layout.AbsoluteContentSize.Y + historyBottomPadding - 48
         order = order + 1
         local isOwn = Players.LocalPlayer and userId == Players.LocalPlayer.UserId
         if normalized.SenderId and self._viewerId then isOwn=normalized.SenderId==self._viewerId end
@@ -14857,7 +14864,7 @@ function Library:_createGlobalChat(window, category, options)
         if category._selectedPage == page then category._selectedPage=nil; if not owner._unloading and category._pages[1] then category._pages[1]:Select() end end
     end
     connect(layout:GetPropertyChangedSignal("AbsoluteContentSize"),function()
-        history.CanvasSize=UDim2.fromOffset(0,layout.AbsoluteContentSize.Y+12)
+        history.CanvasSize=UDim2.fromOffset(0,layout.AbsoluteContentSize.Y+historyBottomPadding)
         if scrollRequested then scrollRequested=false; scrollBottom() end
     end)
     connect(history:GetPropertyChangedSignal("AbsoluteSize"),function()
