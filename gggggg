@@ -4483,7 +4483,6 @@ function Library:CreateLibrary(opts)
         end)
         self:_connect(RS.RenderStepped, update)
         local resizingCount = 0
-        local sizeLabel = Create("TextLabel", {BackgroundTransparency = 0.25, BackgroundColor3 = Theme.Bg, Size = UDim2.fromOffset(110, 20), AnchorPoint = Vector2.new(1,1), Position = UDim2.new(1, -8, 1, -8), Text = "", Font = Fonts.Medium, TextSize = 12, TextColor3 = Theme.Text, Visible = false, Parent = root}, {Create("UICorner", {CornerRadius = UDim.new(0, 4)}), Create("UIStroke", {Color = Theme.Accent, Thickness = 1, Transparency = 0.4})})
         
         
         local originalSetResizeEnabled = setResizeEnabled
@@ -4492,7 +4491,6 @@ function Library:CreateLibrary(opts)
             if not enabled then
                 
                 resizingCount = 0
-                sizeLabel.Visible = false
                 
                 T(rootStroke, 0.15, {Thickness = 1, Transparency = 0.3}):Play()
             end
@@ -4506,10 +4504,6 @@ function Library:CreateLibrary(opts)
             tw.Completed:Connect(function()
                 T(rootStroke, 0.25, {Thickness = 1, Transparency = 0.3}):Play()
             end)
-        end
-        local function updateSizeLabel()
-            local sz = root.AbsoluteSize
-            sizeLabel.Text = ("%d x %d"):format(sz.X, sz.Y)
         end
         local function addCornerGrip(mode, showVisual)
             local gp = {tl = Vector2.new(0,0), tr = Vector2.new(1,0), bl = Vector2.new(0,1), br = Vector2.new(1,1)}
@@ -4581,7 +4575,6 @@ function Library:CreateLibrary(opts)
                     resizing = true
                     resizingCount = resizingCount + 1
                     if resizingCount == 1 then resizeStartEffect() end
-                    sizeLabel.Visible = true
                     local pos = (input.UserInputType == Enum.UserInputType.Touch) and input.Position or UserInputService:GetMouseLocation()
                     startMouse = Vector2.new(pos.X, pos.Y)
                     startAbsPos = root.AbsolutePosition
@@ -4612,7 +4605,6 @@ function Library:CreateLibrary(opts)
                 local centerY = top + newH/2
                 root.Size = UDim2.fromOffset(newW, newH)
                 root.Position = UDim2.fromOffset(centerX - parentAbs.X, centerY - parentAbs.Y)
-                updateSizeLabel()
             end)
             grip.InputEnded:Connect(function(input)
                 if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
@@ -4627,7 +4619,6 @@ function Library:CreateLibrary(opts)
                                     Library._libraryPosition = root.Position
                                 end
                             end)
-                            task.delay(0.6, function() if resizingCount == 0 then sizeLabel.Visible = false end end)
                         end
                     end
                 end
@@ -13666,13 +13657,13 @@ function Library:CreateChatTransport(options)
         end
         return status==200 and data.ok==true,data.error
     end
-    function adapter:Send(text,clientId,hidden)
+    function adapter:Send(text,clientId,hidden,replyId)
         local generation=self._generation
         if not session(generation) then
             if self._report then self._report("Reconnecting") end
             return false,self.LastError or "authentication_failed"
         end
-        local status,data=call('/v1/messages','POST',{text=text,clientId=clientId,hidden=hidden==true},true,12)
+        local status,data=call('/v1/messages','POST',{text=text,clientId=clientId,hidden=hidden==true,replyId=replyId},true,12)
         if status~=200 or type(data.message)~="table" then
             if status==401 then token=nil; expiresAt=0 end
             self.LastError=tostring(data.error or "send_failed")
@@ -13749,6 +13740,23 @@ function Library:_createGlobalChat(window, category, options)
     typingLabel.TextXAlignment=Enum.TextXAlignment.Left
     typingLabel.Visible=false
     typingLabel:SetAttribute("DendriteNoTranslate",true)
+    local replyLabel=label(root,"",UDim2.new(0,16,1,-75),UDim2.new(1,-62,0,18),"Accent","Medium",11)
+    replyLabel.Name="ReplyingTo";replyLabel.Visible=false;replyLabel.TextTruncate=Enum.TextTruncate.AtEnd
+    replyLabel:SetAttribute("DendriteNoTranslate",true)
+    local replyCancel=element("TextButton",{Name="CancelReply",Text="×",TextSize=16,AutoButtonColor=false,BackgroundTransparency=1,
+        Visible=false,Position=UDim2.new(1,-34,1,-76),Size=UDim2.fromOffset(20,20)},root)
+    bind(replyCancel,"TextColor3","SubText");bind(replyCancel,"Font","Medium",true)
+    function chat:SetReply(message)
+        self._replyTarget=message and message.Id and table.clone(message) or nil
+        local target=self._replyTarget
+        replyLabel.Text=target and ("Replying to "..(blocked[senderKey(target)] and "Blocked User" or target.DisplayName or "Hidden User").." · "..(blocked[senderKey(target)] and "Blocked user message" or short(target.Text or "",70) or "")):gsub("\n"," ") or ""
+        replyLabel.Visible=target~=nil and (not hint or hint.Text=="")
+        replyCancel.Visible=replyLabel.Visible
+        typingLabel.Visible=not target and typingLabel.Text~="" and (not hint or hint.Text=="")
+    end
+    connect(replyCancel.MouseButton1Click,function() chat:SetReply(nil) end)
+    connect(replyCancel.MouseEnter,function() bind(replyCancel,"TextColor3","Accent") end)
+    connect(replyCancel.MouseLeave,function() bind(replyCancel,"TextColor3","SubText") end)
     local typingVersion=0
     function chat:SetTypingUsers(users)
         self._typingUsers=users
@@ -13764,7 +13772,7 @@ function Library:_createGlobalChat(window, category, options)
             end
         end
         local text=#names>2 and "Several people are typing" or #names==2 and (names[1].." and "..names[2].." are typing") or #names==1 and (names[1].." is typing") or nil
-        typingLabel.Visible=text~=nil and (not hint or hint.Text=="")
+        typingLabel.Visible=text~=nil and not self._replyTarget and (not hint or hint.Text=="")
         if not text then typingLabel.Text="";return end
         local tick=0
         local function animate()
@@ -13808,6 +13816,22 @@ function Library:_createGlobalChat(window, category, options)
         bind(hiddenState,"TextColor3",self.HiddenMode and "Accent" or "SubText")
         if self._transport and type(self._transport.SetTyping)=="function" then self._transport:SetTyping(false,self.HiddenMode) end
     end
+    local settingsHovered=false
+    local function styleSettingsButton()
+        bind(settingsButton,"BackgroundColor3",settingsMenu.Visible and "Button" or "Hover")
+        T(settingsButton,0.12,{BackgroundTransparency=(settingsMenu.Visible or settingsHovered) and 0.1 or 1}):Play()
+        for _,dot in ipairs(settingsButton:GetChildren()) do if dot:IsA("Frame") then bind(dot,"BackgroundColor3",settingsMenu.Visible and "Accent" or "SubText") end end
+    end
+    corner(settingsButton,6)
+    settingsMenu.Active=true
+    connect(settingsButton.MouseEnter,function() settingsHovered=true;styleSettingsButton() end)
+    connect(settingsButton.MouseLeave,function() settingsHovered=false;styleSettingsButton() end)
+    connect(settingsMenu:GetPropertyChangedSignal("Visible"),function()
+        if settingsMenu.Visible then
+            for _,row in ipairs(rows) do if row.More then row.More.Visible=false end;if row.Menu then row.Menu.Visible=false end end
+        end
+        styleSettingsButton()
+    end)
     connect(settingsButton.MouseButton1Click,function() settingsMenu.Visible=not settingsMenu.Visible end)
     connect(hiddenButton.MouseButton1Click,function() chat:SetHiddenMode(not chat.HiddenMode) end)
     connect(hiddenButton.MouseEnter,function() hiddenButton.BackgroundTransparency=0.1;bind(hiddenButton,"BackgroundColor3","Hover") end)
@@ -13857,7 +13881,9 @@ function Library:_createGlobalChat(window, category, options)
         task.delay(4,function() if not chat._destroyed and hintVersion==version and hint.Text==text then hint.Text="" end end)
     end
     connect(hint:GetPropertyChangedSignal("Text"),function()
-        typingLabel.Visible=hint.Text=="" and typingLabel.Text~=""
+        typingLabel.Visible=hint.Text=="" and typingLabel.Text~="" and not chat._replyTarget
+        replyLabel.Visible=hint.Text=="" and chat._replyTarget~=nil
+        replyCancel.Visible=replyLabel.Visible
     end)
     local counter = label(composer, "", UDim2.new(1,-125,1,-13), UDim2.fromOffset(70,10), "SubText", "Regular", 9)
     counter.TextXAlignment = Enum.TextXAlignment.Right
@@ -13883,10 +13909,12 @@ function Library:_createGlobalChat(window, category, options)
         local width = math.max(60, history.AbsoluteSize.X - 88)
         local bounds = TextService:GetTextSize(row.Body.Text, 13, Fonts.Regular, Vector2.new(width, 100000))
         local nameBounds = TextService:GetTextSize(row.Message.DisplayName,12,Fonts.Medium,Vector2.new(width,100000))
-        local bubbleWidth = math.min(width+24,math.max(146,bounds.X+24,nameBounds.X+24))
-        row.Frame.Size = UDim2.new(1,-4,0,math.max(row.Own and 72 or 76,bounds.Y+(row.Own and 54 or 56)))
+        local quoted=row.Quote and row.Quote.Visible and 36 or 0
+        local bubbleWidth = math.min(width+24,math.max(quoted>0 and 206 or 146,bounds.X+24,nameBounds.X+24))
+        row.Frame.Size = UDim2.new(1,-4,0,math.max(row.Own and 72 or 76,bounds.Y+(row.Own and 54 or 56)+quoted))
         row.Bubble.Size = UDim2.new(0,bubbleWidth,1,-2)
         row.Bubble.Position = row.Own and UDim2.new(1,-bubbleWidth-44,0,1) or UDim2.fromOffset(44,1)
+        row.Body.Position=UDim2.fromOffset(12,28+quoted)
         row.Body.Size = UDim2.new(1,-24,0,bounds.Y+3)
     end
     short = function(value, length)
@@ -13969,6 +13997,12 @@ function Library:_createGlobalChat(window, category, options)
         local hidden=not row.Own and blocked[senderKey(row.Message)]==true
         row.Body.Text=hidden and not row.Revealed and "Blocked user message · Tap to reveal" or row.Message.Text
         row.Sender.Text=hidden and "Blocked User" or row.Message.DisplayName
+        if row.Quote then
+            local reply=row.Message.ReplyTo
+            row.Quote.Visible=not hidden or row.Revealed==true
+            local blockedReply=reply and blocked[senderKey(reply)]
+            row.QuoteText.Text=reply.Deleted and "Original message deleted" or blockedReply and "Reply to Blocked User · Blocked user message" or ("Reply to "..(reply.DisplayName or "Hidden User").." · "..(reply.Text or "")):gsub("\n"," ")
+        end
         if row.Action then row.Action.Text=row.Own and "Delete message" or hidden and "Unblock user" or "Block user" end
         measure(row)
     end
@@ -13985,6 +14019,7 @@ function Library:_createGlobalChat(window, category, options)
         blocked[senderKey(message)]=enabled==true or nil
         for _,row in ipairs(rows) do row.Revealed=false;refreshBlocked(row) end
         self:SetTypingUsers(self._typingUsers or {})
+        if self._replyTarget then self:SetReply(self._replyTarget) end
         task.delay(0.05,function()
             if self._destroyed then return end
             scrollRequested=false
@@ -13998,6 +14033,10 @@ function Library:_createGlobalChat(window, category, options)
         if not deletedIds[id] then
             deletedIds[id]=true;deletedOrder[#deletedOrder+1]=id
             if #deletedOrder>500 then deletedIds[table.remove(deletedOrder,1)]=nil end
+        end
+        if self._replyTarget and self._replyTarget.Id==id then self:SetReply(nil) end
+        for _,row in ipairs(rows) do
+            if row.Message.ReplyTo and row.Message.ReplyTo.Id==id then row.Message.ReplyTo={Id=id,Deleted=true};refreshBlocked(row) end
         end
         for index,row in ipairs(rows) do
             if row.Message.Id==id then
@@ -14037,6 +14076,10 @@ function Library:_createGlobalChat(window, category, options)
         local timestamp = tonumber(message.Timestamp) or os.time()
         if timestamp ~= timestamp or timestamp < 0 or timestamp > 32503680000 then timestamp = os.time() end
         local normalized = {Id=id, Text=text, UserId=userId, Username=username, DisplayName=name, Timestamp=timestamp, Preview=message.Preview==true, Hidden=message.Hidden==true, SenderId=message.SenderId and short(message.SenderId,128) or nil}
+        if type(message.ReplyTo)=="table" and message.ReplyTo.Id then
+            local reply=message.ReplyTo
+            normalized.ReplyTo={Id=short(reply.Id,128),Deleted=reply.Deleted==true,DisplayName=reply.Hidden and "Hidden User" or short(reply.DisplayName or "Hidden User",48),Text=short(reply.Text or "",120),SenderId=reply.SenderId and short(reply.SenderId,128) or nil,UserId=tonumber(reply.UserId),Hidden=reply.Hidden==true}
+        end
         if normalized.Hidden then normalized.Username="Hidden User";normalized.DisplayName="Hidden User";name="Hidden User" end
         local atBottom = history.CanvasPosition.Y + history.AbsoluteSize.Y >= layout.AbsoluteContentSize.Y - 48
         order = order + 1
@@ -14068,26 +14111,40 @@ function Library:_createGlobalChat(window, category, options)
         body.TextWrapped = true; body.TextYAlignment = Enum.TextYAlignment.Top
         body:SetAttribute("DendriteNoTranslate", true)
         local row = {Frame=frame, Bubble=bubble, Body=body, Sender=sender, Message=normalized, Own=isOwn,Connections={}}
+        if normalized.ReplyTo then
+            row.Quote=element("Frame",{Name="ReplyQuote",BackgroundTransparency=0.15,Position=UDim2.fromOffset(12,28),Size=UDim2.new(1,-24,0,30)},bubble,"Button")
+            corner(row.Quote,5)
+            row.QuoteText=label(row.Quote,"",UDim2.fromOffset(8,0),UDim2.new(1,-16,1,0),"SubText","Regular",11)
+            row.QuoteText.TextTruncate=Enum.TextTruncate.AtEnd
+            row.QuoteText:SetAttribute("DendriteNoTranslate",true)
+        end
         local function rowConnect(signal,callback) row.Connections[#row.Connections+1]=signal:Connect(callback) end
         local touch=element("TextButton",{Name="MessageTouchTarget",BackgroundTransparency=1,Text="",AutoButtonColor=false,Size=UDim2.new(1,0,1,0),ZIndex=4},bubble)
         local more=element("TextButton",{Name="MessageOptions",Text="···",TextSize=16,AutoButtonColor=false,BackgroundTransparency=0.15,
             Visible=false,Position=UDim2.new(1,-29,0,3),Size=UDim2.fromOffset(24,22),ZIndex=6},bubble,"Panel")
         corner(more,5);bind(more,"TextColor3","SubText");bind(more,"Font","Medium",true)
-        local menu=element("Frame",{Name="MessageMenu",Visible=false,Size=UDim2.fromOffset(148,44),ZIndex=40},root,"Panel")
+        local menu=element("Frame",{Name="MessageMenu",Active=true,Visible=false,Size=UDim2.fromOffset(148,82),ZIndex=40},root,"Panel")
         corner(menu,8);local menuStroke=stroke(menu);menuStroke.Transparency=0.4
         local action=element("TextButton",{Name="MessageAction",Text=isOwn and "Delete message" or "Block user",TextSize=12,AutoButtonColor=false,
-            BackgroundTransparency=0,Position=UDim2.fromOffset(6,6),Size=UDim2.new(1,-12,1,-12),ZIndex=41},menu,"Button")
+            BackgroundTransparency=0,Position=UDim2.fromOffset(6,44),Size=UDim2.new(1,-12,0,32),ZIndex=41},menu,"Button")
         corner(action,6);bind(action,"TextColor3","Text");bind(action,"Font","Medium",true)
         row.Menu=menu;row.More=more
         row.Action=action
         sender.Size=UDim2.new(1,-46,0,17)
-        rowConnect(bubble.MouseEnter,function() more.Visible=true end)
+        local function menuOpen()
+            if settingsMenu.Visible then return true end
+            for _,other in ipairs(rows) do if other.Menu and other.Menu.Visible then return true end end
+            return false
+        end
+        rowConnect(bubble.MouseEnter,function() if not menuOpen() then more.Visible=true end end)
         rowConnect(bubble.MouseLeave,function() if not menu.Visible then more.Visible=false end end)
         rowConnect(touch.MouseButton1Click,function()
+            if menuOpen() then return end
             more.Visible=true
             if not row.Own and blocked[senderKey(normalized)] then row.Revealed=not row.Revealed;refreshBlocked(row) end
         end)
         rowConnect(more.MouseButton1Click,function()
+            if settingsMenu.Visible then return end
             local opening=not menu.Visible
             for _,other in ipairs(rows) do if other.Menu then other.Menu.Visible=false end end
             settingsMenu.Visible=false
@@ -14098,7 +14155,7 @@ function Library:_createGlobalChat(window, category, options)
                     local x=position.X-origin.X+more.AbsoluteSize.X+6
                     local y=position.Y-origin.Y
                     if x+148>root.AbsoluteSize.X-4 then x=position.X-origin.X-154 end
-                    menu.Position=UDim2.fromOffset(math.max(4,x),math.clamp(y,4,math.max(4,root.AbsoluteSize.Y-48)))
+                    menu.Position=UDim2.fromOffset(math.max(4,x),math.clamp(y,4,math.max(4,root.AbsoluteSize.Y-86)))
                 end
             end
             menu.Visible=opening
@@ -14109,6 +14166,11 @@ function Library:_createGlobalChat(window, category, options)
         end)
         rowConnect(action.MouseEnter,function() bind(action,"BackgroundColor3","Hover") end)
         rowConnect(action.MouseLeave,function() bind(action,"BackgroundColor3","Button") end)
+        local replyButton=element("TextButton",{Name="ReplyMessage",Text="Reply",TextSize=12,AutoButtonColor=false,Position=UDim2.fromOffset(6,6),Size=UDim2.new(1,-12,0,32),ZIndex=41},menu,"Button")
+        corner(replyButton,6);bind(replyButton,"TextColor3","Text");bind(replyButton,"Font","Medium",true)
+        rowConnect(replyButton.MouseEnter,function() bind(replyButton,"BackgroundColor3","Hover") end)
+        rowConnect(replyButton.MouseLeave,function() bind(replyButton,"BackgroundColor3","Button") end)
+        rowConnect(replyButton.MouseButton1Click,function() menu.Visible=false;more.Visible=false;chat:SetReply(normalized);pcall(function() input:CaptureFocus() end) end)
         rows[#rows+1] = row; self._messages[#self._messages+1] = normalized
         if id then self._ids[id] = true end
         refreshBlocked(row)
@@ -14124,7 +14186,10 @@ function Library:_createGlobalChat(window, category, options)
     end
     function chat:GetMessages()
         local copy = {}
-        for i, message in ipairs(self._messages) do copy[i] = table.clone(message) end
+        for i, message in ipairs(self._messages) do
+            copy[i] = table.clone(message)
+            if message.ReplyTo then copy[i].ReplyTo=table.clone(message.ReplyTo) end
+        end
         return copy
     end
     function chat:Clear()
@@ -14227,10 +14292,12 @@ function Library:_createGlobalChat(window, category, options)
         if os.clock() - lastSend < slowmode then showSlowmode(slowmode-(os.clock()-lastSend)); return false end
         slowmodeNotice=slowmodeNotice+1
         lastSend = os.clock()
+        local replyTarget=self._replyTarget
         if not self._transport then
             local player = Players.LocalPlayer
-            self:AddMessage({Text=text, UserId=player and player.UserId or 1, Username=player and player.Name or "You", DisplayName=player and player.DisplayName or "You", Hidden=self.HiddenMode, Preview=true})
+            self:AddMessage({Text=text, UserId=player and player.UserId or 1, Username=player and player.Name or "You", DisplayName=player and player.DisplayName or "You", Hidden=self.HiddenMode, ReplyTo=replyTarget, Preview=true})
             recordSent(text)
+            self:SetReply(nil)
             input.Text=""; hint.Text=""
             return true
         end
@@ -14244,7 +14311,7 @@ function Library:_createGlobalChat(window, category, options)
             hint.Text="Message timed out · Draft kept"
         end)
         task.spawn(function()
-            local ok, result, err, retryAfter = pcall(self._transport.Send, self._transport, text, clientId, self.HiddenMode)
+            local ok, result, err, retryAfter = pcall(self._transport.Send, self._transport, text, clientId, self.HiddenMode, replyTarget and replyTarget.Id)
             if self._destroyed or self._generation ~= generation or self._pendingSend ~= clientId then return end
             self._pendingSend=nil
             setSending(false)
@@ -14260,6 +14327,7 @@ function Library:_createGlobalChat(window, category, options)
                 hint.Text="Message not confirmed · Draft kept"; return
             end
             recordSent(text)
+            if self._replyTarget==replyTarget then self:SetReply(nil) end
             if input.Text:match("^%s*(.-)%s*$") == text then input.Text="" end
             hint.Text=""
         end)
