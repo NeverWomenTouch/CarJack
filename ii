@@ -4652,23 +4652,23 @@ function Library:CreateLibrary(opts)
         end
         local lbl = Create("TextLabel", {BackgroundTransparency = 1, Size = UDim2.new(1, -10, 1, 0), Position = UDim2.fromOffset( (icon and 24) or 24, 0), Text = name, Font = Fonts.Medium, TextSize = 14, TextColor3 = Theme.SubText, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = z + 3, Parent = inner})
         if Category._isGlobalChat then
-            lbl.Position=UDim2.fromOffset(2,0)
-            lbl.Size=UDim2.new(1,-4,1,0)
-            lbl.TextXAlignment=Enum.TextXAlignment.Center
+            lbl.Position=UDim2.fromOffset(24,0)
+            lbl.Size=UDim2.new(1,-34,1,0)
+            lbl.TextXAlignment=Enum.TextXAlignment.Left
             lbl.TextYAlignment=Enum.TextYAlignment.Center
             lbl.Font=Fonts.Medium
-            lbl.TextSize=16
+            lbl.TextSize=14
             lbl:SetAttribute("DendriteFontRole","Medium")
         end
         
         do
             local ts = SRV("TextService")
             local function fitCategoryLabel()
-                local leftPad = Category._isGlobalChat and 4 or 24
-                local avail = (inner.AbsoluteSize.X or 100) - leftPad - (Category._isGlobalChat and 0 or 10)
+                local leftPad = 24
+                local avail = (inner.AbsoluteSize.X or 100) - leftPad - 10
                 if not avail or avail <= 0 then return end
-                local size = Category._isGlobalChat and 16 or 14
-                local minimum=Category._isGlobalChat and 14 or 12
+                local size = 14
+                local minimum=12
                 while size >= minimum do
                     local tb = ts:GetTextSize(name or "", size, Fonts.Medium, Vector2.new(1000, 38))
                     if tb.X <= avail then break end
@@ -13912,6 +13912,26 @@ function Library:_createGlobalChat(window, category, options)
         end)
         return true
     end
+    local slowmodeNotice = 0
+    local function showSlowmode(seconds)
+        slowmodeNotice=slowmodeNotice+1
+        local notice=slowmodeNotice
+        local deadline=os.clock()+math.max(0.1,seconds)
+        local previous
+        local function update()
+            if chat._destroyed or notice~=slowmodeNotice then return end
+            if chat._status~="Connected" and chat._status~="Preview" then return end
+            local remaining=deadline-os.clock()
+            if remaining<=0 then
+                if hint.Text==previous then hint.Text="" end
+                return
+            end
+            previous="Slowmode · Wait "..string.format("%.1f",remaining).."s"
+            hint.Text=previous
+            task.delay(0.1,update)
+        end
+        update()
+    end
     function chat:Send(text)
         if self._destroyed or self._sending then return false end
         text = short(text or input.Text, maxLength)
@@ -13919,7 +13939,8 @@ function Library:_createGlobalChat(window, category, options)
         text = text:match("^%s*(.-)%s*$")
         if text == "" then return false end
         if self._status ~= "Preview" and self._status ~= "Connected" then hint.Text="Chat is offline · Draft kept"; return false end
-        if os.clock() - lastSend < slowmode then hint.Text="Wait a moment before sending again"; return false end
+        if os.clock() - lastSend < slowmode then showSlowmode(slowmode-(os.clock()-lastSend)); return false end
+        slowmodeNotice=slowmodeNotice+1
         lastSend = os.clock()
         if not self._transport then
             local player = Players.LocalPlayer
@@ -13941,7 +13962,11 @@ function Library:_createGlobalChat(window, category, options)
             if self._destroyed or self._generation ~= generation or self._pendingSend ~= clientId then return end
             self._pendingSend=nil
             setSending(false)
-            if not ok or result == false or err then hint.Text="Message not sent · Draft kept"; return end
+            if not ok or result == false or err then
+                if err=="rate_limited" or err=="slowmode" then showSlowmode(math.max(1,slowmode))
+                else hint.Text="Message not sent · Draft kept" end
+                return
+            end
             if type(result) ~= "table" or not self:AddMessage(result) and not (result.Id and self._ids[tostring(result.Id)]) then
                 hint.Text="Message not confirmed · Draft kept"; return
             end
