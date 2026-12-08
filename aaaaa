@@ -400,7 +400,7 @@ do
         return true
     end
 end
-Library.SnowSettings = {Enabled=true,MaxFlakes=48}
+Library.SnowSettings = {Enabled=true,MaxFlakes=240}
 Library.MascotSettings = {Enabled=true,Image="rbxassetid://138945895877127",Size=Vector2.new(64,96),Seat=0.62}
 Library.GlobalChatSettings = {
     ServerIp = "77.216.221.135",
@@ -13101,7 +13101,7 @@ function Library:_startSnow(window,root)
     local settings=self.SnowSettings or {Enabled=true}
     self.SnowSettings=settings
     local entries,count,elapsed,scan={},0,0,1
-    local cap=math.clamp(math.floor(tonumber(settings.MaxFlakes) or 48),0,96)
+    local cap=math.clamp(math.floor(tonumber(settings.MaxFlakes) or 240),0,320)
     local state={}
     self._snow=state
     local function visible(frame)
@@ -13112,6 +13112,10 @@ function Library:_startSnow(window,root)
         end
         return frame.Parent~=nil and frame.AbsoluteSize.X>0 and frame.AbsoluteSize.Y>0
     end
+    local function seed(value)
+        local n=math.sin(value*127.1+311.7)*43758.5453
+        return n-math.floor(n)
+    end
     local function add(frame,amount)
         if not frame or not frame.Parent or entries[frame] or count>=cap then return end
         if frame==self._radarFrame or frame:FindFirstChildOfClass("UIListLayout") or frame:FindFirstChildOfClass("UIGridLayout") then return end
@@ -13119,15 +13123,13 @@ function Library:_startSnow(window,root)
         local layer=Create("Frame",{Name="DendriteSnow",BackgroundTransparency=1,Active=false,ClipsDescendants=true,Size=UDim2.new(1,0,1,0),ZIndex=0,Visible=settings.Enabled~=false,Parent=frame})
         layer:SetAttribute("DendriteNoThemeMap",true);layer:SetAttribute("DendriteNoBgImage",true)
         local flakes={}
-        for _=1,math.min(amount,cap-count) do
-            local diameter=math.random(3,6)
-            local flake=Create("Frame",{BackgroundTransparency=1,Active=false,Size=UDim2.fromOffset(diameter,diameter),ZIndex=0,Parent=layer})
-            for angle=0,120,60 do
-                local arm=Create("Frame",{BorderSizePixel=0,BackgroundColor3=Color3.fromRGB(210,230,238),BackgroundTransparency=math.random(55,78)/100,
-                    AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.new(0.5,0,0.5,0),Size=UDim2.new(1,0,0,1),Rotation=angle,ZIndex=0,Parent=flake})
-                arm:SetAttribute("DendriteNoBgImage",true)
-            end
-            flakes[#flakes+1]={Frame=flake,X=math.random(),Y=math.random()*frame.AbsoluteSize.Y,Speed=math.random(10,22),Phase=math.random()*6.28}
+        local size=frame.AbsoluteSize
+        local wanted=math.min(amount,math.ceil(size.X*size.Y/4712*1.3)+4)
+        for _=1,math.min(wanted,cap-count) do
+            local flake=Create("TextLabel",{Name="Snowflake",BackgroundTransparency=1,Active=false,Text="❅",TextColor3=Color3.new(1,1,1),TextSize=10,
+                Font=Enum.Font.SourceSans,Size=UDim2.fromOffset(14,14),ZIndex=0,Visible=false,Parent=layer})
+            flake:SetAttribute("DendriteNoThemeMap",true);flake:SetAttribute("DendriteNoBgImage",true);flake:SetAttribute("DendriteNoTranslate",true)
+            flakes[#flakes+1]=flake
         end
         count=count+#flakes;entries[frame]={Layer=layer,Flakes=flakes}
     end
@@ -13135,27 +13137,41 @@ function Library:_startSnow(window,root)
         for frame,entry in pairs(entries) do
             if not frame.Parent then count=count-#entry.Flakes;entry.Layer:Destroy();entries[frame]=nil end
         end
-        for index,frame in ipairs(window._snowSurfaces or {}) do add(frame,index==1 and 12 or index==2 and 3 or 8) end
-        for _,target in ipairs(window._mascotTargets or {}) do if target.Kind=="chat" then add(target.Frame,7) end end
+        for index,frame in ipairs(window._snowSurfaces or {}) do add(frame,index==1 and 80 or index==2 and 14 or 56) end
+        for _,target in ipairs(window._mascotTargets or {}) do if target.Kind=="chat" then add(target.Frame,44) end end
         local list=self._keybindList
-        add(list and list.Parent and list:FindFirstChild("MainFrame"),6)
-        add(self._watermarkFrame,3);add(self._mobileToggleFrame,2)
-        for _,items in ipairs({self._activeNotifications or {},self._activeTopNotifications or {}}) do for _,entry in ipairs(items) do add(entry.frame,3) end end
+        add(list and list.Parent and list:FindFirstChild("MainFrame"),28)
+        add(self._watermarkFrame,8);add(self._mobileToggleFrame,4)
+        for _,items in ipairs({self._activeNotifications or {},self._activeTopNotifications or {}}) do for _,entry in ipairs(items) do add(entry.frame,6) end end
     end
-    local connection=SRV("RunService").Heartbeat:Connect(function(dt)
+    local connection=SRV("RunService").RenderStepped:Connect(function(dt)
         if settings.Enabled==false then return end
-        dt=math.min(dt,0.05);elapsed=elapsed+dt;scan=scan+dt
+        elapsed=elapsed+dt;scan=scan+dt
         if scan>=1 then scan=0;refresh() end
         for frame,entry in pairs(entries) do
             local show=visible(frame)
             entry.Layer.Visible=show
             if show then
-                local size=frame.AbsoluteSize
-                for _,flake in ipairs(entry.Flakes) do
-                    flake.Y=flake.Y+flake.Speed*dt
-                    if flake.Y>size.Y+6 then flake.Y=-8;flake.X=math.random() end
-                    flake.Frame.Position=UDim2.fromOffset(flake.X*math.max(0,size.X-6)+math.sin(elapsed*0.6+flake.Phase)*3,flake.Y)
+                local origin,size=entry.Layer.AbsolutePosition,entry.Layer.AbsoluteSize
+                local used=0
+                for column=math.floor((origin.X-20)/62),math.ceil((origin.X+size.X+20)/62) do
+                    local x=column*62+seed(column)*34+math.sin(elapsed*0.55+column)*5
+                    local fall=elapsed*(42+seed(column+13)*22)+seed(column+29)*76
+                    if x>=origin.X-12 and x<=origin.X+size.X then
+                        for row=math.floor((origin.Y-fall-14)/76),math.ceil((origin.Y+size.Y-fall)/76) do
+                            local y=row*76+fall
+                            if y>=origin.Y-14 and y<=origin.Y+size.Y and used<#entry.Flakes then
+                                used=used+1
+                                local flake=entry.Flakes[used]
+                                local variation=seed(column*71+row)
+                                flake.Visible=true;flake.TextSize=9+math.floor(variation*4)
+                                flake.TextTransparency=0.06+variation*0.16
+                                flake.Position=UDim2.fromOffset(x-origin.X,y-origin.Y)
+                            end
+                        end
+                    end
                 end
+                for index=used+1,#entry.Flakes do entry.Flakes[index].Visible=false end
             end
         end
     end)
@@ -13187,7 +13203,7 @@ function Library:_mascotSeat(target,point,width)
     local node=frame
     while node do
         if node:IsA("GuiObject") then
-            if not node.Visible and not (node==frame and target.Kind=="window") then return end
+            if not node.Visible then return end
             if node~=frame and node.ClipsDescendants then
                 local a,b=node.AbsolutePosition,node.AbsoluteSize
                 if y<a.Y or y>a.Y+b.Y then return end
