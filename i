@@ -328,7 +328,9 @@ Library.GlobalChatSettings = {
     ServerIp = "77.216.221.135",
     Endpoint = "https://77.216.221.135",
     CredentialFolder = "DendriteChat",
-    MaxMessages = 150,
+    MessageHistoryLimit = 60,
+    Slowmode = 1,
+    InitialHistoryLimit = 10,
     MaxLength = 500,
     SendTimeout = 15,
     Preview = false,
@@ -13588,7 +13590,7 @@ function Library:CreateChatTransport(options)
                 else
                     if self._generation~=generation then break end
                     if self._freshSession then self._freshSession=false; report("Connected") end
-                    local status,data=call('/v1/messages?after='..string.format('%.0f',cursor)..'&wait=20','GET',nil,true)
+                    local status,data=call('/v1/messages?after='..string.format('%.0f',cursor)..'&wait=20&limit='..tostring(math.clamp(math.floor(tonumber(options.InitialHistoryLimit) or 10),1,60)),'GET',nil,true)
                     if self._generation~=generation then break end
                     if status==200 and type(data.messages)=="table" and type(data.cursor)=="number" and data.cursor>=0 then
                         failures=0; self.LastError=nil
@@ -13646,9 +13648,10 @@ function Library:_createGlobalChat(window, category, options)
     for _, column in ipairs(page._columnsFrames or {}) do column:Destroy() end
     page._columnsFrames = {}
     local chat = {Page = page, _messages = {}, _ids = {}, _connections = {}, _generation = 0, _status = "Preview", _destroyed = false}
-    local limit = math.clamp(math.floor(tonumber(options.MaxMessages) or 150), 2, 300)
+    local limit = math.clamp(math.floor(tonumber(options.MaxMessages or options.MessageHistoryLimit) or 60), 2, 300)
     local maxLength = math.clamp(math.floor(tonumber(options.MaxLength) or 500), 1, 2000)
     local bindings = setmetatable({}, {__mode = "k"})
+    local slowmode = math.clamp(tonumber(options.Slowmode) or 1, 0, 3600)
     local rows, order, lastSend = {}, 0, -math.huge
     local owner = self
     local function connect(signal, callback)
@@ -13861,8 +13864,8 @@ function Library:_createGlobalChat(window, category, options)
             old.Frame:Destroy()
         end
         body.TextTransparency = 1; T(body,0.16,{TextTransparency=0}):Play()
-        if atBottom then scrollRequested = true else unread.Visible = true end
-        task.defer(function() if not self._destroyed and scrollRequested then scrollRequested=false; scrollBottom() end end)
+        if atBottom or isOwn then scrollRequested = true else unread.Visible = true end
+        task.defer(function() if not self._destroyed and scrollRequested then scrollBottom() end end)
         return true
     end
     function chat:GetMessages()
@@ -13916,7 +13919,7 @@ function Library:_createGlobalChat(window, category, options)
         text = text:match("^%s*(.-)%s*$")
         if text == "" then return false end
         if self._status ~= "Preview" and self._status ~= "Connected" then hint.Text="Chat is offline · Draft kept"; return false end
-        if os.clock() - lastSend < 1 then hint.Text="Wait a moment before sending again"; return false end
+        if os.clock() - lastSend < slowmode then hint.Text="Wait a moment before sending again"; return false end
         lastSend = os.clock()
         if not self._transport then
             local player = Players.LocalPlayer
@@ -13939,7 +13942,9 @@ function Library:_createGlobalChat(window, category, options)
             self._pendingSend=nil
             setSending(false)
             if not ok or result == false or err then hint.Text="Message not sent · Draft kept"; return end
-            if type(result) == "table" then self:AddMessage(result) end
+            if type(result) ~= "table" or not self:AddMessage(result) and not (result.Id and self._ids[tostring(result.Id)]) then
+                hint.Text="Message not confirmed · Draft kept"; return
+            end
             if input.Text:match("^%s*(.-)%s*$") == text then input.Text="" end
             hint.Text=""
         end)
@@ -14018,7 +14023,7 @@ function Library:_createGlobalChat(window, category, options)
     end
     if options.Transport then chat:SetTransport(options.Transport)
     elseif options.Endpoint then
-        chat:SetTransport(self:CreateChatTransport({Endpoint=options.Endpoint,AccessKey=options.AccessKey,GetAccessKey=options.GetAccessKey,Request=options.Request,AllowLocalhost=options.AllowLocalhost,
+        chat:SetTransport(self:CreateChatTransport({Endpoint=options.Endpoint,AccessKey=options.AccessKey,GetAccessKey=options.GetAccessKey,Request=options.Request,AllowLocalhost=options.AllowLocalhost,InitialHistoryLimit=options.InitialHistoryLimit,
             IsVisible=function()
                 if not page._frame.Visible or owner._unloaded then return false end
                 if category._container and not category._container.Visible then return false end
