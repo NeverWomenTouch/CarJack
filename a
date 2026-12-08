@@ -400,6 +400,7 @@ do
         return true
     end
 end
+Library.MascotSettings = {Enabled=true,Image="rbxassetid://138945895877127",Size=Vector2.new(64,96),Seat=0.62}
 Library.GlobalChatSettings = {
     ServerIp = "77.216.221.135",
     Endpoint = "https://77.216.221.135",
@@ -776,6 +777,7 @@ end
 function Library:Unload()
     if self._unloading then return end
     self._unloading = true
+    if self._activeWindow and self._activeWindow._mascot then self._activeWindow._mascot:Destroy() end
     while self._globalChats and #self._globalChats > 0 do self._globalChats[#self._globalChats]:Destroy() end
 
     pcall(function()
@@ -4261,6 +4263,7 @@ function Library:CreateLibrary(opts)
         
         Create("UICorner", {CornerRadius = UDim.new(0,12)})
     })
+    Window._mascotTargets={{Frame=root,Kind="window"}}
     self._singletonRoot = root
     self._rootFrame = root
     
@@ -4982,7 +4985,11 @@ function Library:CreateLibrary(opts)
         Create("UICorner", {CornerRadius = UDim.new(0,5)}),
         Create("UIStroke", {Color = Theme.Stroke, Thickness = 1, Transparency = 0.45})
     })
-    local searchIcon = Create("ImageLabel", {Name="SearchIcon", BackgroundTransparency=1, Position=UDim2.fromOffset(4,0), Size=UDim2.fromOffset(24,24), ImageColor3=Theme.Text, ZIndex=z+3, Parent=searchBtn})
+    searchBtn:SetAttribute("DendriteImageBackgroundTransparent",true)
+    searchBtn:SetAttribute("DendriteOrigBgT",0)
+    local backgroundId=tostring(Library._bgImageId or "")
+    searchBtn.BackgroundTransparency=Library._bgImageEnabled and backgroundId~="" and backgroundId~="0" and 1 or 0
+    local searchIcon = Create("ImageLabel", {Name="SearchIcon", BackgroundTransparency=1, Position=UDim2.fromOffset(6,2), Size=UDim2.fromOffset(20,20), ImageColor3=Theme.Text, ZIndex=z+3, Parent=searchBtn})
     Library:ApplyIcon(searchIcon,"text-search")
     Category._searchBtn = searchBtn
     
@@ -5080,6 +5087,7 @@ function Library:CreateLibrary(opts)
                     Create("UIStroke", {Color = Theme.Stroke, Thickness = 1, Transparency = 0.3}),
                     Create("UIPadding", {PaddingLeft = UDim.new(0,6), PaddingRight = UDim.new(0,6), PaddingTop = UDim.new(0,6), PaddingBottom = UDim.new(0,6)})
                 })
+                Window._mascotTargets[#Window._mascotTargets+1]={Frame=gFrame,Kind="section"}
                 Create("TextLabel", {BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 18), Text = gName, Font = Fonts.Bold, TextSize = 14, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = z + 2, Parent = gFrame})
 
                 if g.AutoRotateToggle == true then
@@ -13074,7 +13082,106 @@ function Library:CreateLibrary(opts)
         category._pageArea.Size=UDim2.new(1,-10,1,-10)
         Window._globalChat=self:_createGlobalChat(Window,category,{Label="Global Chat"})
     end
+    self:_createMascot(Window,RootGui,root)
     return Window
+end
+function Library:_mascotSeat(target,point,width)
+    local frame=target and target.Frame
+    if not frame or not frame.Parent then return end
+    local p,size=frame.AbsolutePosition,frame.AbsoluteSize
+    local left,right,y=p.X,p.X+size.X,p.Y
+    local node=frame
+    while node do
+        if node:IsA("GuiObject") then
+            if not node.Visible then return end
+            if node~=frame and node.ClipsDescendants then
+                local a,b=node.AbsolutePosition,node.AbsoluteSize
+                if y<a.Y or y>a.Y+b.Y then return end
+                left=math.max(left,a.X);right=math.min(right,a.X+b.X)
+            end
+        end
+        node=node.Parent
+    end
+    if right-left<width then return end
+    local x=target.Kind=="composer" and right-44-width/2 or point.X
+    return Vector2.new(math.clamp(x,left+width/2,right-width/2),y)
+end
+function Library:_createMascot(window,gui,root)
+    local settings=self.MascotSettings or {}
+    if settings.Enabled==false then return end
+    local size=settings.Size or Vector2.new(64,96)
+    local image=Create("ImageButton",{Name="DendriteMascot",Image=settings.Image or "rbxassetid://138945895877127",BackgroundTransparency=1,AutoButtonColor=false,
+        Size=UDim2.fromOffset(size.X,size.Y),AnchorPoint=Vector2.new(0.5,math.clamp(tonumber(settings.Seat) or 0.62,0.1,0.95)),ScaleType=Enum.ScaleType.Fit,ZIndex=root.ZIndex+20,Visible=false,Parent=gui})
+    image:SetAttribute("DendriteNoThemeMap",true)
+    local connections,drag,current,ratio,seat={},nil,window._mascotDefault or window._mascotTargets[1],0.5,nil
+    local state={Image=image}
+    window._mascot=state
+    local function connect(signal,fn) connections[#connections+1]=signal:Connect(fn) end
+    local function attach(target,position)
+        if current~=target then
+            if current and current.OnDock then current.OnDock(false) end
+            current=target
+        end
+        if current then
+            local frame=current.Frame
+            ratio=math.clamp((position.X-frame.AbsolutePosition.X)/math.max(1,frame.AbsoluteSize.X),0,1)
+            if current.OnDock then current.OnDock(true) end
+        end
+        seat=position
+        image.Position=UDim2.fromOffset(position.X,position.Y)
+    end
+    local function nearest(point)
+        local best,position,score
+        for _,target in ipairs(window._mascotTargets) do
+            local candidate=self:_mascotSeat(target,point,size.X)
+            if candidate then
+                local distance=(candidate.X-point.X)^2+(candidate.Y-point.Y)^2
+                if not score or distance<score then best,position,score=target,candidate,distance end
+            end
+        end
+        return best,position
+    end
+    connect(image.InputBegan,function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+            drag={Input=input,Offset=Vector2.new((seat and seat.X or input.Position.X)-input.Position.X,(seat and seat.Y or input.Position.Y)-input.Position.Y)}
+        end
+    end)
+    connect(UserInputService.InputChanged,function(input)
+        if not drag or not root.Visible then return end
+        if input==drag.Input or drag.Input.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseMovement then
+            local point=Vector2.new(input.Position.X+drag.Offset.X,input.Position.Y+drag.Offset.Y)
+            local target,position=nearest(point)
+            if target then attach(target,position) end
+        end
+    end)
+    connect(UserInputService.InputEnded,function(input)
+        if drag and (input==drag.Input or input.UserInputType==Enum.UserInputType.MouseButton1 and drag.Input.UserInputType==Enum.UserInputType.MouseButton1) then drag=nil end
+    end)
+    connect(RunService.Heartbeat,function()
+        if not image.Parent or not root.Parent then return end
+        local frame=current and current.Frame
+        local position=frame and self:_mascotSeat(current,Vector2.new(frame.AbsolutePosition.X+frame.AbsoluteSize.X*ratio,frame.AbsolutePosition.Y),size.X)
+        image.Visible=position~=nil and root.Visible
+        if not root.Visible then drag=nil end
+        if position then
+            if not seat or seat.X~=position.X or seat.Y~=position.Y then attach(current,position) end
+            if current.OnDock then current.OnDock(true) end
+        end
+    end)
+    function state:Destroy()
+        if self.Destroyed then return end
+        self.Destroyed=true
+        drag=nil
+        for _,connection in ipairs(connections) do connection:Disconnect() end
+        if current and current.OnDock then current.OnDock(false) end
+        image:Destroy();window._mascot=nil
+    end
+    connect(root.Destroying,function() state:Destroy() end)
+    if current then
+        local frame=current.Frame
+        local position=self:_mascotSeat(current,Vector2.new(frame.AbsolutePosition.X+frame.AbsoluteSize.X/2,frame.AbsolutePosition.Y),size.X)
+        if position then attach(current,position);image.Visible=true end
+    end
 end
 function Library:MakeWindow(o) return self:CreateLibrary(o) end
 function Library:NewWindow(o) return self:CreateLibrary(o) end
@@ -13392,7 +13499,7 @@ function Library:_applyBackgroundImage()
         if obj:GetAttribute("DendriteNoThemeMap") == true then return end
         if obj:GetAttribute("DendriteNoBgImage") == true then return end
         local okColor, bgColor = pcall(function() return obj.BackgroundColor3 end)
-        if not okColor or not isPanelColor(bgColor) then return end
+        if not okColor or not isPanelColor(bgColor) and obj:GetAttribute("DendriteImageBackgroundTransparent")~=true then return end
         if obj:GetAttribute("DendriteOrigBgT") == nil then
             pcall(function() obj:SetAttribute("DendriteOrigBgT", obj.BackgroundTransparency) end)
         end
@@ -13864,6 +13971,11 @@ function Library:_createGlobalChat(window, category, options)
     end
     local composer = element("Frame", {Name = "ChatComposer", AnchorPoint = Vector2.new(0,1), Position = UDim2.new(0,12,1,-12), Size = UDim2.new(1,-24,0,40)}, root, "Panel")
     corner(composer, 10)
+    window._mascotTargets=window._mascotTargets or {}
+    local mascotDock={Frame=composer,Kind="composer"}
+    window._mascotTargets[#window._mascotTargets+1]={Frame=root,Kind="chat"}
+    window._mascotTargets[#window._mascotTargets+1]=mascotDock
+    window._mascotDefault=window._mascotDefault or mascotDock
     local composerStroke = stroke(composer)
     composerStroke.Transparency = 0.6
     local inputViewport=element("Frame",{Name="MessageInputViewport",BackgroundTransparency=1,ClipsDescendants=true,
@@ -13967,6 +14079,16 @@ function Library:_createGlobalChat(window, category, options)
     local counter = label(composer, "", UDim2.new(1,-125,1,-13), UDim2.fromOffset(70,10), "SubText", "Regular", 9)
     counter.TextXAlignment = Enum.TextXAlignment.Right
     counter.Visible=false
+    local docked
+    mascotDock.OnDock=function(value)
+        if docked==value or chat._destroyed then return end
+        docked=value
+        local reserve=value and ((Library.MascotSettings and Library.MascotSettings.Size and Library.MascotSettings.Size.X or 64)+8) or 0
+        inputViewport.Size=UDim2.new(1,-95-reserve,0,28)
+        typingLabel.Size=UDim2.new(1,-32-reserve,0,18)
+        replyLabel.Size=UDim2.new(1,-62-reserve,0,18)
+        counter.Position=UDim2.new(1,-125-reserve,1,-13)
+    end
     local connectionLabel=label(composer,"Connecting...",UDim2.fromOffset(14,6),UDim2.new(1,-64,0,28),"SubText","Regular",12)
     connectionLabel.Name="ConnectionState"
     connectionLabel.TextTruncate=Enum.TextTruncate.AtEnd
@@ -14291,18 +14413,35 @@ function Library:_createGlobalChat(window, category, options)
         local more=element("TextButton",{Name="MessageOptions",Text="···",TextSize=16,AutoButtonColor=false,BackgroundTransparency=0.15,
             Visible=false,Position=UDim2.new(1,-29,0,3),Size=UDim2.fromOffset(24,22),ZIndex=6},bubble,"Panel")
         corner(more,5);bind(more,"TextColor3","SubText");bind(more,"Font","Medium",true)
-        local menu=element("Frame",{Name="MessageMenu",Active=true,Visible=false,Size=UDim2.fromOffset(138,60),ZIndex=40},root,"Panel")
-        corner(menu,8);local menuStroke=stroke(menu);menuStroke.Transparency=0.4
-        local action=element("TextButton",{Name="MessageAction",Text=isOwn and "Delete message" or "Block user",TextSize=11,AutoButtonColor=false,
-            BackgroundTransparency=0,Position=UDim2.fromOffset(4,32),Size=UDim2.new(1,-8,0,24),ZIndex=41},menu,"Button")
+        local menu=element("Frame",{Name="MessageMenu",Active=true,Visible=false,Size=UDim2.fromOffset(168,98),ZIndex=40},root,"Panel")
+        corner(menu,9);local menuStroke=stroke(menu);menuStroke.Transparency=0.5
+        local menuHeading=label(menu,"Message",UDim2.fromOffset(12,5),UDim2.new(1,-24,0,17),"SubText","Medium",10)
+        menuHeading.ZIndex=41
+        local menuRule=element("Frame",{BorderSizePixel=0,BackgroundTransparency=0.65,Position=UDim2.fromOffset(10,24),Size=UDim2.new(1,-20,0,1),ZIndex=41},menu,"Stroke")
+        local action=element("TextButton",{Name="MessageAction",Text=isOwn and "Delete message" or "Block user",TextSize=12,AutoButtonColor=false,
+            BackgroundTransparency=0.45,Position=UDim2.fromOffset(6,62),Size=UDim2.new(1,-12,0,30),ZIndex=41},menu,"Button")
         corner(action,6);bind(action,"TextColor3","Text");bind(action,"Font","Medium",true)
         row.Menu=menu;row.More=more
         local function menuIcon(button,kind)
             button.TextXAlignment=Enum.TextXAlignment.Left
             Create("UIPadding",{PaddingLeft=UDim.new(0,32),PaddingRight=UDim.new(0,5),Parent=button})
-            local icon=element("ImageLabel",{Name=kind.."Icon",BackgroundTransparency=1,Position=UDim2.fromOffset(-26,0),Size=UDim2.fromOffset(24,24),ZIndex=42,ScaleType=Enum.ScaleType.Fit},button)
+            local icon=element("ImageLabel",{Name=kind.."Icon",BackgroundTransparency=1,Position=UDim2.fromOffset(-24,5),Size=UDim2.fromOffset(20,20),ZIndex=42,ScaleType=Enum.ScaleType.Fit},button)
             Library:ApplyIcon(icon,kind=="Trash" and "trash-2" or kind=="Reply" and "reply" or "ban")
             bind(icon,"ImageColor3","SubText")
+            local hoverLine=element("Frame",{BorderSizePixel=0,BackgroundTransparency=0.25,AnchorPoint=Vector2.new(0,0.5),Position=UDim2.new(0,-29,0.5,0),Size=UDim2.fromOffset(2,0),ZIndex=42},button,"Accent")
+            corner(hoverLine,1)
+            rowConnect(button.MouseEnter,function()
+                bind(button,"BackgroundColor3","Hover")
+                bind(icon,"ImageColor3","Accent")
+                T(button,0.12,{BackgroundTransparency=0.08}):Play()
+                T(hoverLine,0.15,{Size=UDim2.fromOffset(2,12)}):Play()
+            end)
+            rowConnect(button.MouseLeave,function()
+                bind(button,"BackgroundColor3","Button")
+                bind(icon,"ImageColor3","SubText")
+                T(button,0.12,{BackgroundTransparency=0.45}):Play()
+                T(hoverLine,0.15,{Size=UDim2.fromOffset(2,0)}):Play()
+            end)
         end
         menuIcon(action,isOwn and "Trash" or "Block")
         row.Action=action
@@ -14330,8 +14469,8 @@ function Library:_createGlobalChat(window, category, options)
                 if origin and position then
                     local x=position.X-origin.X+more.AbsoluteSize.X+6
                     local y=position.Y-origin.Y
-                    if x+138>root.AbsoluteSize.X-4 then x=position.X-origin.X-144 end
-                    menu.Position=UDim2.fromOffset(math.max(4,x),math.clamp(y,4,math.max(4,root.AbsoluteSize.Y-64)))
+                    if x+168>root.AbsoluteSize.X-4 then x=position.X-origin.X-174 end
+                    menu.Position=UDim2.fromOffset(math.max(4,x),math.clamp(y,4,math.max(4,root.AbsoluteSize.Y-102)))
                 end
             end
             menu.Visible=opening
@@ -14340,13 +14479,9 @@ function Library:_createGlobalChat(window, category, options)
             menu.Visible=false;more.Visible=false
             if isOwn then chat:DeleteMessage(id) else chat:SetBlocked(normalized,not blocked[senderKey(normalized)]) end
         end)
-        rowConnect(action.MouseEnter,function() bind(action,"BackgroundColor3","Hover") end)
-        rowConnect(action.MouseLeave,function() bind(action,"BackgroundColor3","Button") end)
-        local replyButton=element("TextButton",{Name="ReplyMessage",Text="Reply",TextSize=11,AutoButtonColor=false,Position=UDim2.fromOffset(4,4),Size=UDim2.new(1,-8,0,24),ZIndex=41},menu,"Button")
+        local replyButton=element("TextButton",{Name="ReplyMessage",Text="Reply",TextSize=12,AutoButtonColor=false,BackgroundTransparency=0.45,Position=UDim2.fromOffset(6,28),Size=UDim2.new(1,-12,0,30),ZIndex=41},menu,"Button")
         corner(replyButton,5);bind(replyButton,"TextColor3","Text");bind(replyButton,"Font","Medium",true)
         menuIcon(replyButton,"Reply")
-        rowConnect(replyButton.MouseEnter,function() bind(replyButton,"BackgroundColor3","Hover") end)
-        rowConnect(replyButton.MouseLeave,function() bind(replyButton,"BackgroundColor3","Button") end)
         rowConnect(replyButton.MouseButton1Click,function() menu.Visible=false;more.Visible=false;chat:SetReply(normalized);pcall(function() input:CaptureFocus() end) end)
         rows[#rows+1] = row; self._messages[#self._messages+1] = normalized
         if id then self._ids[id] = true end
