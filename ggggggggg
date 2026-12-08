@@ -13914,17 +13914,17 @@ function Library:_createGlobalChat(window, category, options)
         local inline=bounds.Y<=18 and bounds.X+timeWidth+12<=width
         local bubbleWidth = math.min(width+24,math.max(132,bounds.X+24+(inline and timeWidth+12 or 0),nameBounds.X+46))
         local bodyHeight=bounds.Y+3
-        local bubbleHeight=28+bodyHeight+(inline and 9 or 25)
-        row.Frame.Size = UDim2.new(1,-4,0,bubbleHeight+2+quoted)
+        local bubbleHeight=28+bodyHeight+(inline and 9 or 25)+quoted
+        row.Frame.Size = UDim2.new(1,-4,0,bubbleHeight+2)
         row.Bubble.Size = UDim2.new(0,bubbleWidth,0,bubbleHeight)
-        row.Bubble.Position = row.Own and UDim2.new(1,-bubbleWidth-44,0,1+quoted) or UDim2.fromOffset(44,1+quoted)
-        row.Avatar.Position=row.Own and UDim2.new(1,-34,0,8+quoted) or UDim2.fromOffset(2,8+quoted)
-        row.AvatarPlate.Position=row.Own and UDim2.new(1,-36,0,6+quoted) or UDim2.fromOffset(0,6+quoted)
+        row.Bubble.Position = row.Own and UDim2.new(1,-bubbleWidth-44,0,1) or UDim2.fromOffset(44,1)
+        row.Avatar.Position=row.Own and UDim2.new(1,-34,0,8) or UDim2.fromOffset(2,8)
+        row.AvatarPlate.Position=row.Own and UDim2.new(1,-36,0,6) or UDim2.fromOffset(0,6)
         if row.Quote then
-            row.Quote.Position=row.Own and UDim2.new(1,-bubbleWidth-44,0,1) or UDim2.fromOffset(44,1)
-            row.Quote.Size=UDim2.fromOffset(bubbleWidth,34)
+            row.Quote.Position=UDim2.fromOffset(10,28)
+            row.Quote.Size=UDim2.fromOffset(bubbleWidth-20,34)
         end
-        row.Body.Position=UDim2.fromOffset(12,28)
+        row.Body.Position=UDim2.fromOffset(12,28+quoted)
         row.Body.Size = UDim2.new(1,-24-(inline and timeWidth+12 or 0),0,bodyHeight)
         row.Clock.Size=UDim2.fromOffset(timeWidth+2,14)
         row.Clock.Position=UDim2.new(1,-timeWidth-12,1,-22)
@@ -14068,6 +14068,24 @@ function Library:_createGlobalChat(window, category, options)
         end
         return false
     end
+    function chat:JumpToMessage(id)
+        if self._destroyed or not id then return false end
+        for _,row in ipairs(rows) do
+            if row.Message.Id==tostring(id) and row.Frame.Parent then
+                if not row.Frame.AbsolutePosition or not history.AbsolutePosition then return false end
+                scrollRequested=false
+                local offset=history.CanvasPosition.Y+row.Frame.AbsolutePosition.Y-history.AbsolutePosition.Y-12
+                local maximum=math.max(0,layout.AbsoluteContentSize.Y+12-history.AbsoluteSize.Y)
+                T(history,0.25,{CanvasPosition=Vector2.new(0,math.clamp(offset,0,maximum))}):Play()
+                row._jumpVersion=(row._jumpVersion or 0)+1
+                local version=row._jumpVersion
+                T(row.Stroke,0.12,{Transparency=0.1}):Play()
+                task.delay(0.9,function() if not self._destroyed and row.Frame.Parent and row._jumpVersion==version then T(row.Stroke,0.3,{Transparency=row.Own and 0.65 or 0.7}):Play() end end)
+                return true
+            end
+        end
+        return false
+    end
     function chat:DeleteMessage(id)
         for _,row in ipairs(rows) do
             if row.Message.Id==tostring(id) and row.Own then
@@ -14111,6 +14129,14 @@ function Library:_createGlobalChat(window, category, options)
         local bubble = element("Frame", {Name = "MessageBubble", BackgroundTransparency = isOwn and 0.04 or 0.12, Size = UDim2.new(1,-52,1,-2), Position = UDim2.fromOffset(44,1)}, frame,
             isOwn and function() return Theme.Panel:Lerp(Theme.Accent, 0.075) end or function() return Theme.Panel:Lerp(Theme.Accent,0.035) end)
         corner(bubble,9)
+        local tail=element("Frame",{Name="MessageBubbleTail",BackgroundTransparency=1,Size=UDim2.fromOffset(14,10),
+            Position=isOwn and UDim2.new(1,-5,1,-10) or UDim2.new(0,-9,1,-10)},bubble)
+        local tailWidths={5,5,6,6,7,8,9,11,13,14}
+        for y,width in ipairs(tailWidths) do
+            element("Frame",{BorderSizePixel=0,BackgroundTransparency=isOwn and 0.04 or 0.12,
+                Position=UDim2.fromOffset(isOwn and 0 or 14-width,y-1),Size=UDim2.fromOffset(width,1)},tail,
+                isOwn and function() return Theme.Panel:Lerp(Theme.Accent,0.075) end or function() return Theme.Panel:Lerp(Theme.Accent,0.035) end)
+        end
         local bubbleStroke=stroke(bubble); bubbleStroke.Transparency=isOwn and 0.65 or 0.7
         if not isOwn then
             bind(bubbleStroke,"Color",function() return Theme.Stroke:Lerp(Theme.Accent,0.12) end)
@@ -14133,12 +14159,11 @@ function Library:_createGlobalChat(window, category, options)
         local body = label(bubble, text, UDim2.fromOffset(12,28), UDim2.new(1,-24,0,24), "Text", "Regular", 13)
         body.TextWrapped = true; body.TextYAlignment = Enum.TextYAlignment.Top
         body:SetAttribute("DendriteNoTranslate", true)
-        local row = {Frame=frame, Bubble=bubble, Body=body, Sender=sender, Message=normalized, Own=isOwn,Avatar=avatar,AvatarPlate=avatarPlate,Clock=clock,Connections={}}
+        local row = {Frame=frame, Bubble=bubble, Body=body, Sender=sender, Message=normalized, Own=isOwn,Avatar=avatar,AvatarPlate=avatarPlate,Clock=clock,Stroke=bubbleStroke,Connections={}}
         if normalized.ReplyTo then
-            row.Quote=element("Frame",{Name="ReplyQuote",BackgroundTransparency=0.25,Size=UDim2.fromOffset(146,34)},frame,function() return Theme.Panel:Lerp(Theme.Accent,0.045) end)
+            row.Quote=element("Frame",{Name="ReplyQuote",BackgroundTransparency=0.25,Size=UDim2.fromOffset(146,34),ClipsDescendants=true},bubble,function() return Theme.Panel:Lerp(Theme.Accent,0.065) end)
             corner(row.Quote,7)
-            local quoteRail=element("Frame",{Name="ReplyReferenceAccent",BorderSizePixel=0,BackgroundTransparency=0.25,Position=UDim2.fromOffset(5,4),Size=UDim2.fromOffset(2,26)},row.Quote,"Accent")
-            corner(quoteRail,1)
+            local quoteRail=element("Frame",{Name="ReplyReferenceAccent",BorderSizePixel=0,BackgroundTransparency=0.25,Position=UDim2.fromOffset(0,0),Size=UDim2.new(0,3,1,0)},row.Quote,"Accent")
             row.QuoteName=label(row.Quote,"",UDim2.fromOffset(12,0),UDim2.new(1,-16,0,15),"Accent","Medium",11)
             row.QuoteName.TextTruncate=Enum.TextTruncate.AtEnd
             row.QuoteName:SetAttribute("DendriteNoTranslate",true)
@@ -14148,6 +14173,31 @@ function Library:_createGlobalChat(window, category, options)
         end
         local function rowConnect(signal,callback) row.Connections[#row.Connections+1]=signal:Connect(callback) end
         local touch=element("TextButton",{Name="MessageTouchTarget",BackgroundTransparency=1,Text="",AutoButtonColor=false,Size=UDim2.new(1,0,1,0),ZIndex=4},bubble)
+        if row.Quote then
+            local quoteButton=element("TextButton",{Name="JumpToReply",BackgroundTransparency=1,Text="",AutoButtonColor=false,Size=UDim2.new(1,0,1,0),ZIndex=5},row.Quote)
+            rowConnect(quoteButton.MouseButton1Click,function()
+                local reply=row.Message.ReplyTo
+                if reply and not reply.Deleted then chat:JumpToMessage(reply.Id) end
+            end)
+        end
+        local nameHit=element("TextButton",{Name="SenderProfileHover",BackgroundTransparency=1,Text="",AutoButtonColor=false,Position=UDim2.fromOffset(12,8),Size=UDim2.new(1,-46,0,17),ZIndex=5},bubble)
+        local nameUnderline=element("Frame",{Name="SenderHoverUnderline",BorderSizePixel=0,AnchorPoint=Vector2.new(0.5,1),Position=UDim2.new(0.5,0,1,1),Size=UDim2.fromOffset(0,2),ZIndex=6},nameHit,"Accent")
+        local avatarUnderline=element("Frame",{Name="AvatarHoverUnderline",BorderSizePixel=0,AnchorPoint=Vector2.new(0.5,1),Position=UDim2.new(0.5,0,1,2),Size=UDim2.fromOffset(0,2)},avatarPlate,"Accent")
+        local function profileHover(active,avatarHover)
+            local underline=avatarHover and avatarUnderline or nameUnderline
+            local width=avatarHover and 26 or math.min(math.max(0,sender.AbsoluteSize.X),TextService:GetTextSize(sender.Text,12,Fonts.Medium,Vector2.new(1000,30)).X)
+            if not avatarHover then underline.Position=UDim2.fromOffset(width/2,18) end
+            T(underline,0.2,{Size=UDim2.fromOffset(active and width or 0,2)}):Play()
+        end
+        local function profileAllowed()
+            if settingsMenu.Visible then return false end
+            for _,other in ipairs(rows) do if other.Menu and other.Menu.Visible then return false end end
+            return true
+        end
+        rowConnect(nameHit.MouseEnter,function() if profileAllowed() then profileHover(true,false) end end)
+        rowConnect(nameHit.MouseLeave,function() profileHover(false,false) end)
+        rowConnect(avatar.MouseEnter,function() if profileAllowed() then profileHover(true,true) end end)
+        rowConnect(avatar.MouseLeave,function() profileHover(false,true) end)
         local more=element("TextButton",{Name="MessageOptions",Text="···",TextSize=16,AutoButtonColor=false,BackgroundTransparency=0.15,
             Visible=false,Position=UDim2.new(1,-29,0,3),Size=UDim2.fromOffset(24,22),ZIndex=6},bubble,"Panel")
         corner(more,5);bind(more,"TextColor3","SubText");bind(more,"Font","Medium",true)
