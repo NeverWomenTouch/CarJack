@@ -400,7 +400,7 @@ do
         return true
     end
 end
-Library.SnowSettings = {Enabled=true,MaxFlakes=240}
+Library.SnowSettings = {Enabled=true,MaxFlakes=160}
 Library.MascotSettings = {Enabled=true,Image="rbxassetid://138945895877127",Size=Vector2.new(64,96),Seat=0.62}
 Library.GlobalChatSettings = {
     ServerIp = "77.216.221.135",
@@ -13101,7 +13101,7 @@ function Library:_startSnow(window,root)
     local settings=self.SnowSettings or {Enabled=true}
     self.SnowSettings=settings
     local entries,count,elapsed,scan={},0,0,1
-    local cap=math.clamp(math.floor(tonumber(settings.MaxFlakes) or 240),0,320)
+    local cap=math.clamp(math.floor(tonumber(settings.MaxFlakes) or 160),0,320)
     local state={}
     self._snow=state
     local function visible(frame)
@@ -13116,32 +13116,39 @@ function Library:_startSnow(window,root)
         local n=math.sin(value*127.1+311.7)*43758.5453
         return n-math.floor(n)
     end
-    local function add(frame,amount)
+    local function add(frame,amount,section)
         if not frame or not frame.Parent or entries[frame] or count>=cap then return end
         if frame==self._radarFrame or frame:FindFirstChildOfClass("UIListLayout") or frame:FindFirstChildOfClass("UIGridLayout") then return end
-        if frame.AutomaticSize and frame.AutomaticSize~=Enum.AutomaticSize.None then return end
+        if not visible(frame) then return end
+        if not section and frame.AutomaticSize and frame.AutomaticSize~=Enum.AutomaticSize.None then return end
         local layer=Create("Frame",{Name="DendriteSnow",BackgroundTransparency=1,Active=false,ClipsDescendants=true,Size=UDim2.new(1,0,1,0),ZIndex=0,Visible=settings.Enabled~=false,Parent=frame})
         layer:SetAttribute("DendriteNoThemeMap",true);layer:SetAttribute("DendriteNoBgImage",true)
+        if section then layer.AnchorPoint=Vector2.new(1,1);layer.Position=UDim2.new(1,-6,1,-6);layer.Size=UDim2.new(1,-12,1,-12) end
         local flakes={}
         local size=frame.AbsoluteSize
-        local wanted=math.min(amount,math.ceil(size.X*size.Y/4712*1.3)+4)
+        local wanted=math.min(amount,math.ceil(size.X*size.Y/9152*1.3)+4)
         for _=1,math.min(wanted,cap-count) do
-            local flake=Create("TextLabel",{Name="Snowflake",BackgroundTransparency=1,Active=false,Text="❅",TextColor3=Color3.new(1,1,1),TextSize=10,
-                Font=Enum.Font.SourceSans,Size=UDim2.fromOffset(14,14),ZIndex=0,Visible=false,Parent=layer})
-            flake:SetAttribute("DendriteNoThemeMap",true);flake:SetAttribute("DendriteNoBgImage",true);flake:SetAttribute("DendriteNoTranslate",true)
+            local flake=Create("Frame",{Name="Snowflake",BackgroundTransparency=1,Active=false,Size=UDim2.fromOffset(8,8),ZIndex=0,Visible=false,Parent=layer})
+            flake:SetAttribute("DendriteNoThemeMap",true);flake:SetAttribute("DendriteNoBgImage",true)
+            for angle=0,120,60 do
+                local arm=Create("Frame",{BorderSizePixel=0,BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=0.16,AnchorPoint=Vector2.new(0.5,0.5),
+                    Position=UDim2.new(0.5,0,0.5,0),Size=UDim2.new(1,0,0,1),Rotation=angle,ZIndex=0,Parent=flake})
+                arm:SetAttribute("DendriteNoBgImage",true)
+            end
             flakes[#flakes+1]=flake
         end
         count=count+#flakes;entries[frame]={Layer=layer,Flakes=flakes}
     end
     local function refresh()
         for frame,entry in pairs(entries) do
-            if not frame.Parent then count=count-#entry.Flakes;entry.Layer:Destroy();entries[frame]=nil end
+            if not frame.Parent or not visible(frame) then count=count-#entry.Flakes;entry.Layer:Destroy();entries[frame]=nil end
         end
-        for index,frame in ipairs(window._snowSurfaces or {}) do add(frame,index==1 and 80 or index==2 and 14 or 56) end
-        for _,target in ipairs(window._mascotTargets or {}) do if target.Kind=="chat" then add(target.Frame,44) end end
+        for index,frame in ipairs(window._snowSurfaces or {}) do add(frame,index==1 and 56 or index==2 and 10 or 34) end
+        for _,target in ipairs(window._mascotTargets or {}) do if target.Kind=="chat" then add(target.Frame,24) end end
         local list=self._keybindList
-        add(list and list.Parent and list:FindFirstChild("MainFrame"),28)
-        add(self._watermarkFrame,8);add(self._mobileToggleFrame,4)
+        add(list and list.Parent and list:FindFirstChild("MainFrame"),18)
+        add(self._watermarkFrame,5);add(self._mobileToggleFrame,3)
+        for _,target in ipairs(window._mascotTargets or {}) do if target.Kind=="section" then add(target.Frame,12,true) end end
         for _,items in ipairs({self._activeNotifications or {},self._activeTopNotifications or {}}) do for _,entry in ipairs(items) do add(entry.frame,6) end end
     end
     local connection=SRV("RunService").RenderStepped:Connect(function(dt)
@@ -13154,20 +13161,20 @@ function Library:_startSnow(window,root)
             if show then
                 local origin,size=entry.Layer.AbsolutePosition,entry.Layer.AbsoluteSize
                 local used=0
-                for column=math.floor((origin.X-20)/62),math.ceil((origin.X+size.X+20)/62) do
-                    local x=column*62+seed(column)*34+math.sin(elapsed*0.55+column)*5
-                    local fall=elapsed*(42+seed(column+13)*22)+seed(column+29)*76
-                    if x>=origin.X-12 and x<=origin.X+size.X then
-                        for row=math.floor((origin.Y-fall-14)/76),math.ceil((origin.Y+size.Y-fall)/76) do
-                            local y=row*76+fall
-                            if y>=origin.Y-14 and y<=origin.Y+size.Y and used<#entry.Flakes then
-                                used=used+1
-                                local flake=entry.Flakes[used]
-                                local variation=seed(column*71+row)
-                                flake.Visible=true;flake.TextSize=9+math.floor(variation*4)
-                                flake.TextTransparency=0.06+variation*0.16
-                                flake.Position=UDim2.fromOffset(x-origin.X,y-origin.Y)
-                            end
+                for column=math.floor((origin.X-64)/88),math.ceil((origin.X+size.X+64)/88) do
+                    local baseX=column*88+seed(column)*50+math.sin(elapsed*0.18)*18
+                    local fall=elapsed*(38+seed(column+13)*22)+seed(column+29)*104
+                    for row=math.floor((origin.Y-fall-12)/104),math.ceil((origin.Y+size.Y-fall)/104) do
+                        local y=row*104+fall
+                        local variation=seed(column*71+row)
+                        local x=baseX+math.sin(elapsed*0.45+variation*6.28)*9+math.sin(elapsed*0.2+column)*5
+                        if x>=origin.X-10 and x<=origin.X+size.X and y>=origin.Y-10 and y<=origin.Y+size.Y and used<#entry.Flakes then
+                            used=used+1
+                            local flake=entry.Flakes[used]
+                            local diameter=6+math.floor(variation*4)
+                            flake.Visible=true;flake.Size=UDim2.fromOffset(diameter,diameter)
+                            flake.Rotation=variation*60+math.sin(elapsed*0.25+variation)*8
+                            flake.Position=UDim2.fromOffset(x-origin.X,y-origin.Y)
                         end
                     end
                 end
