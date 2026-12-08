@@ -3323,6 +3323,23 @@ function Library:_registerControl(c)
             end
         end
     end
+    self._configRegistrationVersion = (self._configRegistrationVersion or 0) + 1
+    self:_queueAutoLoad()
+end
+function Library:_queueAutoLoad()
+    if type(self._runAutoLoad) ~= "function" or self._autoLoadAttempted or self._configLoadRequested or self._unloaded then return end
+    if self._autoLoadQueued == self._configSession then return end
+    local version, session = self._configRegistrationVersion, self._configSession
+    self._autoLoadQueued = session
+    self._autoLoadState = "Queued"
+    task.defer(function()
+        if self._configSession ~= session then return end
+        self._autoLoadQueued = nil
+        if self._unloaded then return end
+        if self._autoLoadAttempted or self._configLoadRequested then return end
+        if self._configRegistrationVersion ~= version then self:_queueAutoLoad(); return end
+        self._runAutoLoad()
+    end)
 end
 function Library:_dispatchConfigCallback(control)
     if type(control._configNotify) ~= "function" then return end
@@ -3354,6 +3371,14 @@ function Library:CreateLibrary(opts)
 
     self._pendingConfig = {}
     self._configLoadRequested = false
+    self._configSession = (self._configSession or 0) + 1
+    self._configRegistrationVersion = 0
+    self._autoLoadAttempted = false
+    self._autoLoadQueued = nil
+    self._autoLoadState = "Initializing"
+    self._autoLoadError = nil
+    self._autoLoadSelected = nil
+    self._runAutoLoad = nil
     self._loadedConfigName = nil
     self._configLoadGeneration = (self._configLoadGeneration or 0) + 1
     self._unloaded = false
@@ -11638,7 +11663,8 @@ function Library:CreateLibrary(opts)
                 local selected = ui.Dropdown and ui.Dropdown:Get()
                 if not selected or selected == "" then selected = ui.NameBox and ui.NameBox:Get() end
                 if type(selected) == "string" and sanitize(selected) == safe then
-                    autoLoad = ui.AutoToggle:Get() == true
+                    if ui.GetAutoLoadChoice then autoLoad = ui.GetAutoLoadChoice(safe)
+                    else autoLoad = ui.AutoToggle:Get() == true end
                 end
             end
         end
@@ -12657,6 +12683,17 @@ function Library:CreateLibrary(opts)
         local cfgLabel = tostring(opts.Label or "Configs")
         local namePlaceholder = tostring(opts.Placeholder or "MyConfig Name")
         local autoToggle, nameBox
+        local autoLoadChoices = {}
+        local unnamedAutoLoadChoice
+        local function displayAutoLoadChoice(name)
+            if autoLoadChoices[name] ~= nil then return autoLoadChoices[name] end
+            return Config.GetAutoLoad(name) == true
+        end
+        local function saveAutoLoadChoice(name)
+            if autoLoadChoices[name] ~= nil then return autoLoadChoices[name] end
+            if unnamedAutoLoadChoice ~= nil then return unnamedAutoLoadChoice end
+            return autoToggle and autoToggle:Get() == true
+        end
 
         
         local dd = group:AddDropdown({
@@ -12669,7 +12706,7 @@ function Library:CreateLibrary(opts)
             Placeholder = "Select a config",
             Callback = function(value)
                 local name = type(value) == "string" and sanitize(value) or ""
-                if autoToggle then autoToggle:Set(Config.GetAutoLoad(name), true) end
+                if autoToggle then autoToggle:Set(displayAutoLoadChoice(name), true) end
                 if nameBox then nameBox:Set(name, true) end
             end
         })
@@ -12694,8 +12731,10 @@ function Library:CreateLibrary(opts)
             local safe = sanitize(raw)
             local low = safe:lower()
             if safe == "" or low == "__meta" or low == "__index" then return end
-            local okSave, res = pcall(function() return Window.SaveConfig(safe, autoToggle and autoToggle:Get() == true) end)
+            local choice = saveAutoLoadChoice(safe)
+            local okSave, res = pcall(function() return Window.SaveConfig(safe, choice) end)
             if okSave and res then
+                autoLoadChoices[safe], unnamedAutoLoadChoice = choice, nil
                 refreshList()
                 task.defer(function()
                     pcall(function() dd:Set(safe, true) end)
@@ -12714,16 +12753,16 @@ function Library:CreateLibrary(opts)
             if not raw or raw == "" then return end
             local safe = sanitize(raw)
             
-            local wasAutoLoad = false
-            pcall(function() wasAutoLoad = autoToggle and autoToggle.Get and autoToggle:Get() end)
+            local wasAutoLoad = saveAutoLoadChoice(safe)
             local okSave, res = pcall(function() return Window.SaveConfig(safe, wasAutoLoad == true) end)
             if okSave and res then
+                autoLoadChoices[safe], unnamedAutoLoadChoice = wasAutoLoad, nil
                 refreshList()
                 task.defer(function()
                     pcall(function() dd:Set(safe, true) end)
                     if nameBox and nameBox.Set then nameBox:Set(safe, true) end
                     
-                    if autoToggle and autoToggle.Set then autoToggle:Set(Config.GetAutoLoad(safe), true) end
+                    if autoToggle and autoToggle.Set then autoToggle:Set(displayAutoLoadChoice(safe), true) end
                 end)
             end
         end })
@@ -12764,7 +12803,7 @@ function Library:CreateLibrary(opts)
             local raw = dd:Get()
             local safe = raw and sanitize(raw) or nil
             local on = false
-            pcall(function() on = Config.GetAutoLoad(safe) end)
+            pcall(function() on = displayAutoLoadChoice(safe) end)
             if autoToggle and autoToggle.Set then autoToggle:Set(on, true) end
         end, Compact = true })
 
@@ -12783,12 +12822,12 @@ function Library:CreateLibrary(opts)
 
         autoToggle = group:AddToggle({ Name = "Auto Load Config", Default = false, SkipConfig = true, Callback = function(on)
             local raw = dd:Get()
+            if (not raw or raw == "") and nameBox then raw = nameBox:Get() end
             local safe = raw and sanitize(raw) or nil
-            if not safe or safe == "" then return end
-            local ok, saved = pcall(function() return Config.SetAutoLoad(safe, on) end)
-            if not ok or saved ~= true then
-                warn("Dendrite: unable to save autoload for " .. safe)
-                if autoToggle then autoToggle:Set(Config.GetAutoLoad(safe) == true, true) end
+            if not safe or safe == "" then
+                unnamedAutoLoadChoice = on == true
+            else
+                autoLoadChoices[safe] = on == true
             end
         end })
 
@@ -12803,7 +12842,7 @@ function Library:CreateLibrary(opts)
             local raw = self:Get()
             local safe = raw and sanitize(raw) or nil
             local on = false
-            pcall(function() on = Config.GetAutoLoad(safe) end)
+            pcall(function() on = displayAutoLoadChoice(safe) end)
             if autoToggle and autoToggle.Set then autoToggle:Set(on, true) end
             if nameBox and nameBox.Set then nameBox:Set(safe or "", true) end
         end
@@ -12813,13 +12852,13 @@ function Library:CreateLibrary(opts)
             local cur = dd:Get()
             if cur and cur ~= "" then
                 local on = false
-                pcall(function() on = Config.GetAutoLoad(cur) end)
+                pcall(function() on = displayAutoLoadChoice(cur) end)
                 autoToggle:Set(on, true)
             end
         end
 
     
-    local configUI = { Dropdown = dd, NameBox = nameBox, Create = createBtn, Save = saveBtn, Load = loadBtn, Delete = deleteBtn, Refresh = refreshBtn, AutoToggle = autoToggle }
+    local configUI = { Dropdown = dd, NameBox = nameBox, Create = createBtn, Save = saveBtn, Load = loadBtn, Delete = deleteBtn, Refresh = refreshBtn, AutoToggle = autoToggle, GetAutoLoadChoice = saveAutoLoadChoice }
     for _, control in pairs(configUI) do
         if type(control) == "table" then control._skipConfig = true end
     end
@@ -12869,16 +12908,29 @@ function Library:CreateLibrary(opts)
     
     local function autoLoadConfig()
         if libRef._configLoadRequested or libRef._unloaded then return end
+        libRef._autoLoadAttempted = true
+        libRef._autoLoadState = "Discovering"
         local ok, name = pcall(Config.MostRecentAutoLoad)
         if not ok then
+            libRef._autoLoadState, libRef._autoLoadError = "Failed", tostring(name)
             warn("Dendrite: autoload discovery failed in " .. Config.GetFolder() .. ": " .. tostring(name))
             return
         end
-        if type(name) ~= "string" or name == "" then return end
+        if type(name) ~= "string" or name == "" then
+            libRef._autoLoadState = "No enabled saved config"
+            return
+        end
+        libRef._autoLoadSelected = name
         local loaded, err = pcall(Window.LoadConfig, name)
-        if not loaded then warn("Dendrite: autoload failed for " .. name .. ": " .. tostring(err)) end
+        if not loaded or libRef._loadedConfigName ~= name then
+            libRef._autoLoadState, libRef._autoLoadError = "Failed", tostring(err)
+            warn("Dendrite: autoload failed for " .. name .. ": " .. tostring(err))
+        else
+            libRef._autoLoadState = "Loaded"
+        end
     end
-    autoLoadConfig()
+    self._runAutoLoad = autoLoadConfig
+    self:_queueAutoLoad()
 
     task.spawn(function()
         task.wait(0.05)
@@ -12907,7 +12959,7 @@ function Library:CreateLibrary(opts)
     function Window:GetConfigStatus()
         local pending = 0
         for _ in pairs(libRef._pendingConfig or {}) do pending = pending + 1 end
-        return {Folder = Config.GetFolder(), Persistent = Config.IsPersistent(), SelectedAutoLoad = Config.MostRecentAutoLoad(), Loaded = libRef._loadedConfigName, PendingControls = pending}
+        return {Folder = Config.GetFolder(), Persistent = Config.IsPersistent(), SelectedAutoLoad = Config.MostRecentAutoLoad(), Loaded = libRef._loadedConfigName, PendingControls = pending, StartupState = libRef._autoLoadState, StartupError = libRef._autoLoadError}
     end
     function Window:Unload()
         return Library:Unload()
