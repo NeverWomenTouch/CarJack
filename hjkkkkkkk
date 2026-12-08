@@ -331,7 +331,8 @@ Library.GlobalChatSettings = {
     MaxMessages = 150,
     MaxLength = 500,
     SendTimeout = 15,
-    Preview = false
+    Preview = false,
+    AutoTab = true
 }
 Library.FormatKeyName = FormatKeyName
 Library._globalRGBSync = Library._globalRGBSync or { active = false, listeners = {}, leader = nil, color = nil, phase = nil, s = nil, v = nil }
@@ -4638,8 +4639,9 @@ function Library:CreateLibrary(opts)
         o = o or {}
         local name = tostring(o.Name or "Category")
         local icon = o.Icon
-        local Category = { Name = name, _pages = {}, _selectedPage = nil }
+        local Category = { Name = name, _pages = {}, _selectedPage = nil, _isGlobalChat = o._GlobalChat == true }
         local btn = Create("TextButton", {BackgroundTransparency = 1, AutoButtonColor = false, Text = "", Size = UDim2.new(1, 0, 0, 38), ZIndex = z + 2, Parent = sidebar})
+        if Category._isGlobalChat then btn.LayoutOrder=2147483647 end
         local inner = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.new(1, -2, 1, -2), Position = UDim2.fromOffset(1,1), Parent = btn})
         local iconImg
         if icon then
@@ -11185,8 +11187,9 @@ function Library:CreateLibrary(opts)
         Category._indicator = catInd
         Category._icon = iconImg
         Category._container = catContainer
+        Category._subBar, Category._pageArea = subBar, pageArea
         table.insert(Window._categories, Category)
-        if not Window._selectedCategory then Category:Select() end
+        if not Window._selectedCategory or (not Category._isGlobalChat and Window._selectedCategory._isGlobalChat and #Window._categories==2) then Category:Select() end
         return Category
     end
     
@@ -12689,6 +12692,7 @@ function Library:CreateLibrary(opts)
     end
     
     Window.AddGlobalChat = function(self, category, options)
+        if Window._globalChat and not Window._globalChat._destroyed then return Window._globalChat end
         return Library:_createGlobalChat(Window, category, options)
     end
     Window.AddConfigSystem = function(self, group, opts)
@@ -12980,6 +12984,13 @@ function Library:CreateLibrary(opts)
     end
 
     self._activeWindow = Window
+    if self.GlobalChatSettings and self.GlobalChatSettings.AutoTab ~= false then
+        local category=Window:AddCategory({Name="Global Chat",_GlobalChat=true})
+        category._subBar.Visible=false
+        category._pageArea.Position=UDim2.fromOffset(5,5)
+        category._pageArea.Size=UDim2.new(1,-10,1,-10)
+        Window._globalChat=self:_createGlobalChat(Window,category,{Label="Global Chat"})
+    end
     return Window
 end
 function Library:MakeWindow(o) return self:CreateLibrary(o) end
@@ -13466,6 +13477,25 @@ function Library:CreateChatTransport(options)
     assert(type(requester) == "function", "Global chat requires executor HTTP request support")
     local adapter = {ManagesStatus=true, LastError=nil, _generation=0}
     local token, expiresAt, authenticating = nil, 0, false
+    local publicClientId
+    local function clientId()
+        if publicClientId then return publicClientId end
+        local player=SRV("Players").LocalPlayer
+        local folder=tostring((Library.GlobalChatSettings or {}).CredentialFolder or "DendriteChat")
+        local path=folder.."/client-"..tostring(player and player.UserId or 0)..".id"
+        if type(readfile)=="function" then
+            local ok,value=pcall(readfile,path)
+            if ok and type(value)=="string" and #value>=32 and #value<=64 and value:match("^[%w_-]+$") then publicClientId=value end
+        end
+        if not publicClientId then
+            publicClientId=HttpService:GenerateGUID(false)
+            if type(writefile)=="function" then
+                if type(makefolder)=="function" then pcall(makefolder,folder) end
+                pcall(writefile,path,publicClientId)
+            end
+        end
+        return publicClientId
+    end
     local function now() return DateTime.now().UnixTimestampMillis end
     local function call(path, method, data, authenticated)
         local headers = {["Content-Type"]="application/json"}
@@ -13486,15 +13516,21 @@ function Library:CreateChatTransport(options)
         if token and expiresAt-now()>30000 then return true end
         authenticating=true
         local ok,result=pcall(function()
-            local accessKey=type(options.GetAccessKey)=="function" and options.GetAccessKey() or options.AccessKey
-            if type(accessKey)~="string" or accessKey=="" then error("missing_chat_credential",0) end
-            local status,data=call('/v1/auth','POST',{accessKey=accessKey},false)
-            if status~=200 then error(data.error or "authentication_failed",0) end
             local player=SRV("Players").LocalPlayer
+            if not player then error("player_unavailable",0) end
+            local accessKey=type(options.GetAccessKey)=="function" and options.GetAccessKey() or options.AccessKey
+            local status,data
+            if type(accessKey)=="string" and accessKey~="" then
+                status,data=call('/v1/auth','POST',{accessKey=accessKey},false)
+            else
+                status,data=call('/v1/guest','POST',{userId=player.UserId,clientId=clientId()},false)
+            end
+            if status~=200 then error(data.error or "authentication_failed",0) end
             if not player or type(data.profile)~="table" or data.profile.UserId~=player.UserId then error("credential_account_mismatch",0) end
             if type(data.token)~="string" or not data.token:match("^[%w_-]+$") or #data.token~=43 or type(data.expiresAt)~="number" then error("invalid_session",0) end
             if adapter._generation~=generation then return false end
             token,expiresAt=data.token,data.expiresAt
+            adapter.Profile=data.profile
             return true
         end)
         authenticating=false
@@ -13516,7 +13552,7 @@ function Library:CreateChatTransport(options)
                     task.wait(math.min(30,2^failures)+math.random())
                 else
                     if self._generation~=generation then break end
-                    onStatus("Connected")
+                    onStatus("Connected",self.Profile)
                     local status,data=call('/v1/messages?after='..string.format('%.0f',cursor)..'&wait=20','GET',nil,true)
                     if self._generation~=generation then break end
                     if status==200 and type(data.messages)=="table" and type(data.cursor)=="number" and data.cursor>=0 then
@@ -13560,9 +13596,6 @@ function Library:_createGlobalChat(window, category, options)
     options = table.clone(self.GlobalChatSettings or {})
     for key,value in pairs(supplied) do options[key]=value end
     if options.Preview == true and supplied.Endpoint == nil and supplied.Transport == nil then options.Endpoint=nil end
-    if options.Endpoint and not options.AccessKey and not options.GetAccessKey then
-        options.GetAccessKey=function() return self:GetChatAccessKey() end
-    end
     local Players = SRV("Players")
     assert(type(category) == "table" and type(category.AddSection) == "function", "AddGlobalChat expects a category created with Window:AddCategory")
     local page = category:AddSection({Name = tostring(options.Label or "Global Chat"), Columns = 1})
@@ -13711,10 +13744,11 @@ function Library:_createGlobalChat(window, category, options)
         local name = short(message.DisplayName or username, 48) or "Unknown"
         local timestamp = tonumber(message.Timestamp) or os.time()
         if timestamp ~= timestamp or timestamp < 0 or timestamp > 32503680000 then timestamp = os.time() end
-        local normalized = {Id=id, Text=text, UserId=userId, Username=username, DisplayName=name, Timestamp=timestamp, Preview=message.Preview==true}
+        local normalized = {Id=id, Text=text, UserId=userId, Username=username, DisplayName=name, Timestamp=timestamp, Preview=message.Preview==true, SenderId=message.SenderId and short(message.SenderId,128) or nil}
         local atBottom = history.CanvasPosition.Y + history.AbsoluteSize.Y >= layout.AbsoluteContentSize.Y - 48
         order = order + 1
         local isOwn = Players.LocalPlayer and userId == Players.LocalPlayer.UserId
+        if normalized.SenderId and self._viewerId then isOwn=normalized.SenderId==self._viewerId end
         local frame = element("Frame", {Name = "ChatMessage", BackgroundTransparency = 1, LayoutOrder = order, Size = UDim2.new(1,-4,0,72)}, history)
         local bubble = element("Frame", {Name = "MessageBubble", BackgroundTransparency = isOwn and 0.04 or 0.12, Size = UDim2.new(1,-52,1,-2), Position = UDim2.fromOffset(44,1)}, frame,
             isOwn and function() return Theme.Panel:Lerp(Theme.Accent, 0.075) end or "Panel")
@@ -13775,8 +13809,11 @@ function Library:_createGlobalChat(window, category, options)
                 if adapter.Connect then
                     return adapter:Connect(function(message)
                         if not self._destroyed and self._generation == generation then self:AddMessage(message) end
-                    end, function(state)
-                        if not self._destroyed and self._generation == generation then self:SetStatus(state) end
+                    end, function(state,profile)
+                        if not self._destroyed and self._generation == generation then
+                            if type(profile)=="table" and type(profile.SenderId)=="string" then self._viewerId=profile.SenderId end
+                            self:SetStatus(state)
+                        end
                     end)
                 end
             end)
@@ -13903,7 +13940,7 @@ end
 
 function Library:AddGlobalChat(category, options)
     assert(self._activeWindow,"Create a window before adding global chat")
-    return self:_createGlobalChat(self._activeWindow,category,options)
+    return self._activeWindow:AddGlobalChat(category,options)
 end
 
 function Library:AddConfigSystem(group, opts)
