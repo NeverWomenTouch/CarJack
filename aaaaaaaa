@@ -2325,6 +2325,7 @@ do
         
         self._keybindList = Create("ScreenGui", {
             Name = "KeybindList",
+            ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
             Parent = libraryGui,
             IgnoreGuiInset = true,
             ResetOnSpawn = false,
@@ -13088,6 +13089,7 @@ function Library:CreateLibrary(opts)
     end
     self:_createMascot(Window,RootGui,root)
     Window._snowSurfaces={root,header,content}
+    Window._snowSidebar=sidebar
     self:_startSnow(Window,root)
     return Window
 end
@@ -13104,6 +13106,15 @@ function Library:_startSnow(window,root)
     local cap=math.clamp(math.floor(tonumber(settings.MaxFlakes) or 96),0,320)
     local state={}
     self._snow=state
+    local sidebar=window._snowSidebar
+    local sidebarTransparency=sidebar and sidebar.BackgroundTransparency
+    local function sidebarSnow(enabled)
+        if sidebar and sidebar.Parent then
+            local id=tostring(Library._bgImageId or "")
+            sidebar.BackgroundTransparency=(enabled or Library._bgImageEnabled and id~="" and id~="0") and 1 or sidebarTransparency
+        end
+    end
+    sidebarSnow(settings.Enabled~=false)
     local function visible(frame)
         local node=frame
         while node do
@@ -13118,7 +13129,7 @@ function Library:_startSnow(window,root)
     end
     local function add(frame,amount,section)
         if not frame or not frame.Parent or entries[frame] or count>=cap then return end
-        if frame==self._radarFrame or frame:FindFirstChildOfClass("UIListLayout") or frame:FindFirstChildOfClass("UIGridLayout") then return end
+        if frame==self._radarFrame or frame==self._mobileToggleFrame or frame==self._mobileToggleContainer or frame:FindFirstChildOfClass("UIListLayout") or frame:FindFirstChildOfClass("UIGridLayout") then return end
         if not visible(frame) then return end
         if not section and frame.AutomaticSize and frame.AutomaticSize~=Enum.AutomaticSize.None then return end
         local layer=Create("Frame",{Name="DendriteSnow",BackgroundTransparency=1,Active=false,ClipsDescendants=true,Size=UDim2.new(1,0,1,0),ZIndex=0,Visible=settings.Enabled~=false,Parent=frame})
@@ -13140,12 +13151,14 @@ function Library:_startSnow(window,root)
         count=count+#flakes;entries[frame]={Layer=layer,Flakes=flakes}
     end
     local function refresh()
+        sidebarSnow(settings.Enabled~=false)
         for frame,entry in pairs(entries) do
             if not frame.Parent or not visible(frame) then count=count-#entry.Flakes;entry.Layer:Destroy();entries[frame]=nil end
         end
         for index,frame in ipairs(window._snowSurfaces or {}) do add(frame,index==1 and 56 or index==2 and 10 or 34) end
         for _,target in ipairs(window._mascotTargets or {}) do if target.Kind=="chat" then add(target.Frame,24) end end
         local list=self._keybindList
+        if list and list.Parent then list.ZIndexBehavior=Enum.ZIndexBehavior.Sibling end
         local keyFrame=list and list.Parent and list:FindFirstChild("MainFrame")
         add(keyFrame,18)
         add(keyFrame and keyFrame:FindFirstChild("TitleBar"),3)
@@ -13158,11 +13171,7 @@ function Library:_startSnow(window,root)
                 end
             end
         end
-        for _,category in ipairs(window._categories or {}) do
-            local indicator=category._indicator
-            add(indicator and indicator.Parent,3)
-        end
-        add(self._watermarkFrame,5);add(self._mobileToggleFrame,3)
+        add(self._watermarkFrame,5)
         for _,target in ipairs(window._mascotTargets or {}) do if target.Kind=="section" then add(target.Frame,12,true) end end
         for _,items in ipairs({self._activeNotifications or {},self._activeTopNotifications or {}}) do for _,entry in ipairs(items) do add(entry.frame,6) end end
     end
@@ -13200,11 +13209,13 @@ function Library:_startSnow(window,root)
     local destroyed
     function state:SetEnabled(enabled)
         settings.Enabled=enabled==true
+        sidebarSnow(settings.Enabled)
         for frame,entry in pairs(entries) do entry.Layer.Visible=settings.Enabled and visible(frame) end
     end
     function state:Destroy()
         if self.Destroyed then return end
         self.Destroyed=true;connection:Disconnect();if destroyed then destroyed:Disconnect() end
+        sidebarSnow(false)
         for _,entry in pairs(entries) do entry.Layer:Destroy() end
         entries={};if Library._snow==self then Library._snow=nil end
     end
