@@ -331,7 +331,8 @@ Library.GlobalChatSettings = {
     MessageHistoryLimit = 60,
     Slowmode = 1,
     InitialHistoryLimit = 10,
-    MaxLength = 500,
+    MaxLength = 1000,
+    SpamCount = 7,
     SendTimeout = 15,
     Preview = false,
     AutoTab = true
@@ -13658,8 +13659,12 @@ function Library:CreateChatTransport(options)
     function adapter:Delete(id)
         local generation=self._generation
         if not session(generation) then return false end
-        local status,data=call('/v1/messages','DELETE',{id=tostring(id)},true,10)
-        return status==200 and data.ok==true
+        local status,data=call('/v1/messages/delete','POST',{id=tostring(id)},true,10)
+        if status==401 and self._generation==generation then
+            token=nil;expiresAt=0
+            if session(generation) then status,data=call('/v1/messages/delete','POST',{id=tostring(id)},true,10) end
+        end
+        return status==200 and data.ok==true,data.error
     end
     function adapter:Send(text,clientId,hidden)
         local generation=self._generation
@@ -13672,7 +13677,7 @@ function Library:CreateChatTransport(options)
             if status==401 then token=nil; expiresAt=0 end
             self.LastError=tostring(data.error or "send_failed")
             if (status==0 or status==401 or status>=500) and self._report then self._report("Reconnecting") end
-            return false,self.LastError
+            return false,self.LastError,tonumber(data.retryAfter)
         end
         return data.message
     end
@@ -13691,7 +13696,7 @@ function Library:_createGlobalChat(window, category, options)
     page._columnsFrames = {}
     local chat = {Page = page, _messages = {}, _ids = {}, _connections = {}, _generation = 0, _status = "Preview", _destroyed = false}
     local limit = math.clamp(math.floor(tonumber(options.MaxMessages or options.MessageHistoryLimit) or 60), 2, 300)
-    local maxLength = math.clamp(math.floor(tonumber(options.MaxLength) or 500), 1, 2000)
+    local maxLength = math.clamp(math.floor(tonumber(options.MaxLength) or 1000), 1, 2000)
     local bindings = setmetatable({}, {__mode = "k"})
     local slowmode = math.clamp(tonumber(options.Slowmode) or 1, 0, 3600)
     local rows, order, lastSend = {}, 0, -math.huge
@@ -13809,7 +13814,12 @@ function Library:_createGlobalChat(window, category, options)
     connect(hiddenButton.MouseLeave,function() hiddenButton.BackgroundTransparency=1;bind(hiddenButton,"BackgroundColor3","Panel") end)
     corner(hiddenButton,5)
     connect(input.Focused,function() settingsMenu.Visible=false end)
-    connect(page._frame:GetPropertyChangedSignal("Visible"),function() if not page._frame.Visible then settingsMenu.Visible=false end end)
+    connect(page._frame:GetPropertyChangedSignal("Visible"),function()
+        if not page._frame.Visible then
+            settingsMenu.Visible=false
+            for _,row in ipairs(rows) do if row.Menu then row.Menu.Visible=false end end
+        end
+    end)
     local send = element("TextButton", {Name = "SendMessage", AutoButtonColor = false, BackgroundTransparency = 1, Text = "", Position = UDim2.new(1,-40,0,4), Size = UDim2.fromOffset(32,32)}, composer, "Accent")
     corner(send, 9)
     local sendStroke = stroke(send)
@@ -13839,6 +13849,13 @@ function Library:_createGlobalChat(window, category, options)
         chat._sending=value; sendGlyph.Visible=not value; sending.Visible=value
     end
     hint = label(root, "", UDim2.new(0,16,1,-72), UDim2.new(1,-32,0,14), "SubText", "Regular", 10)
+    local hintVersion=0
+    local function transientHint(text)
+        hintVersion=hintVersion+1
+        local version=hintVersion
+        hint.Text=text
+        task.delay(4,function() if not chat._destroyed and hintVersion==version and hint.Text==text then hint.Text="" end end)
+    end
     connect(hint:GetPropertyChangedSignal("Text"),function()
         typingLabel.Visible=hint.Text=="" and typingLabel.Text~=""
     end)
@@ -13877,6 +13894,18 @@ function Library:_createGlobalChat(window, category, options)
         if not utf8.len(text) then return nil end
         local offset = utf8.offset(text, length + 1)
         return offset and text:sub(1,offset-1) or text
+    end
+    local function safeMessage(text)
+        if #text>4000 or not utf8.len(text) then return false end
+        local marks,invisible,lines=0,0,0
+        for _,code in utf8.codes(text) do
+            if code<32 and code~=10 or code>=127 and code<=159 or code>=8234 and code<=8238 or code>=8294 and code<=8297 then return false end
+            if code==10 then lines=lines+1;if lines>4 then return false end end
+            if code>=768 and code<=879 or code>=6832 and code<=6911 or code>=7616 and code<=7679 or code>=8400 and code<=8447 or code>=65056 and code<=65071 then marks=marks+1 else marks=0 end
+            if marks>8 then return false end
+            if code>=8203 and code<=8207 or code==8288 or code==65279 then invisible=invisible+1;if invisible>16 then return false end end
+        end
+        return true
     end
     function chat:_ApplyTheme()
         for node, properties in pairs(bindings) do
@@ -13933,6 +13962,7 @@ function Library:_createGlobalChat(window, category, options)
     function chat:GetStatus() return self._status end
     local function disposeRow(row)
         for _,connection in ipairs(row.Connections or {}) do connection:Disconnect() end
+        if row.Menu then row.Menu:Destroy() end
         row.Frame:Destroy()
     end
     local function refreshBlocked(row)
@@ -13943,9 +13973,25 @@ function Library:_createGlobalChat(window, category, options)
         measure(row)
     end
     function chat:SetBlocked(message,enabled)
+        scrollRequested=false
+        local original=history.CanvasPosition.Y
+        local atBottom=original+history.AbsoluteSize.Y>=layout.AbsoluteContentSize.Y-48
+        local anchor,anchorY
+        if history.AbsolutePosition then
+            for _,row in ipairs(rows) do
+                if row.Frame.AbsolutePosition and row.Frame.AbsolutePosition.Y+row.Frame.AbsoluteSize.Y>history.AbsolutePosition.Y then anchor=row.Frame;anchorY=anchor.AbsolutePosition.Y;break end
+            end
+        end
         blocked[senderKey(message)]=enabled==true or nil
         for _,row in ipairs(rows) do row.Revealed=false;refreshBlocked(row) end
         self:SetTypingUsers(self._typingUsers or {})
+        task.delay(0.05,function()
+            if self._destroyed then return end
+            scrollRequested=false
+            if atBottom then scrollBottom()
+            elseif anchor and anchor.Parent then history.CanvasPosition=Vector2.new(0,math.max(0,history.CanvasPosition.Y+anchor.AbsolutePosition.Y-anchorY))
+            else history.CanvasPosition=Vector2.new(0,original) end
+        end)
     end
     function chat:RemoveMessage(id)
         id=tostring(id)
@@ -13969,7 +14015,7 @@ function Library:_createGlobalChat(window, category, options)
                 task.spawn(function()
                     local ok,result=pcall(self._transport.Delete,self._transport,id)
                     if self._destroyed then return end
-                    if ok and result then self:RemoveMessage(id) else hint.Text="Could not delete message · Try again" end
+                    if ok and result then hint.Text="";self:RemoveMessage(id) else transientHint("Could not delete message · Try again") end
                 end)
                 return true
             end
@@ -13981,7 +14027,7 @@ function Library:_createGlobalChat(window, category, options)
         if message.Deleted and message.Id then return self:RemoveMessage(message.Id) end
         if type(message.Text) ~= "string" then return false end
         local text = short(message.Text, maxLength)
-        if not text or not text:find("%S") then return false end
+        if not text or not text:find("%S") or not safeMessage(text) then return false end
         local id = message.Id and short(message.Id, 128)
         if id and (self._ids[id] or deletedIds[id]) then return false end
         local userId = tonumber(message.UserId)
@@ -14027,28 +14073,42 @@ function Library:_createGlobalChat(window, category, options)
         local more=element("TextButton",{Name="MessageOptions",Text="···",TextSize=16,AutoButtonColor=false,BackgroundTransparency=0.15,
             Visible=false,Position=UDim2.new(1,-29,0,3),Size=UDim2.fromOffset(24,22),ZIndex=6},bubble,"Panel")
         corner(more,5);bind(more,"TextColor3","SubText");bind(more,"Font","Medium",true)
-        local action=element("TextButton",{Name="MessageAction",Text=isOwn and "Delete message" or "Block user",TextSize=11,AutoButtonColor=false,
-            BackgroundTransparency=0.02,Visible=false,Position=UDim2.new(1,-132,0,27),Size=UDim2.fromOffset(126,28),ZIndex=8},bubble,"Panel")
-        corner(action,6);stroke(action);bind(action,"TextColor3","Text");bind(action,"Font","Medium",true)
+        local menu=element("Frame",{Name="MessageMenu",Visible=false,Size=UDim2.fromOffset(148,44),ZIndex=40},root,"Panel")
+        corner(menu,8);local menuStroke=stroke(menu);menuStroke.Transparency=0.4
+        local action=element("TextButton",{Name="MessageAction",Text=isOwn and "Delete message" or "Block user",TextSize=12,AutoButtonColor=false,
+            BackgroundTransparency=0,Position=UDim2.fromOffset(6,6),Size=UDim2.new(1,-12,1,-12),ZIndex=41},menu,"Button")
+        corner(action,6);bind(action,"TextColor3","Text");bind(action,"Font","Medium",true)
+        row.Menu=menu;row.More=more
         row.Action=action
         sender.Size=UDim2.new(1,-46,0,17)
-        rowConnect(frame.MouseEnter,function() more.Visible=true end)
-        rowConnect(frame.MouseLeave,function() if not action.Visible then more.Visible=false end end)
+        rowConnect(bubble.MouseEnter,function() more.Visible=true end)
+        rowConnect(bubble.MouseLeave,function() if not menu.Visible then more.Visible=false end end)
         rowConnect(touch.MouseButton1Click,function()
             more.Visible=true
             if not row.Own and blocked[senderKey(normalized)] then row.Revealed=not row.Revealed;refreshBlocked(row) end
         end)
         rowConnect(more.MouseButton1Click,function()
-            local opening=not action.Visible
-            for _,other in ipairs(rows) do if other.Action then other.Action.Visible=false end end
-            action.Visible=opening
+            local opening=not menu.Visible
+            for _,other in ipairs(rows) do if other.Menu then other.Menu.Visible=false end end
+            settingsMenu.Visible=false
+            if opening then
+                local origin=root.AbsolutePosition
+                local position=more.AbsolutePosition
+                if origin and position then
+                    local x=position.X-origin.X+more.AbsoluteSize.X+6
+                    local y=position.Y-origin.Y
+                    if x+148>root.AbsoluteSize.X-4 then x=position.X-origin.X-154 end
+                    menu.Position=UDim2.fromOffset(math.max(4,x),math.clamp(y,4,math.max(4,root.AbsoluteSize.Y-48)))
+                end
+            end
+            menu.Visible=opening
         end)
         rowConnect(action.MouseButton1Click,function()
-            action.Visible=false;more.Visible=false
+            menu.Visible=false;more.Visible=false
             if isOwn then chat:DeleteMessage(id) else chat:SetBlocked(normalized,not blocked[senderKey(normalized)]) end
         end)
         rowConnect(action.MouseEnter,function() bind(action,"BackgroundColor3","Hover") end)
-        rowConnect(action.MouseLeave,function() bind(action,"BackgroundColor3","Panel") end)
+        rowConnect(action.MouseLeave,function() bind(action,"BackgroundColor3","Button") end)
         rows[#rows+1] = row; self._messages[#self._messages+1] = normalized
         if id then self._ids[id] = true end
         refreshBlocked(row)
@@ -14106,8 +14166,37 @@ function Library:_createGlobalChat(window, category, options)
         end)
         return true
     end
+    if UserInputService and UserInputService.InputBegan then
+        local function contains(node,point)
+            if not node or not node.Visible or not node.AbsolutePosition then return false end
+            local p,size=node.AbsolutePosition,node.AbsoluteSize
+            return point.X>=p.X and point.Y>=p.Y and point.X<=p.X+size.X and point.Y<=p.Y+size.Y
+        end
+        connect(UserInputService.InputBegan,function(inputObject)
+            local kind=inputObject.UserInputType
+            if kind~=Enum.UserInputType.MouseButton1 and kind~=Enum.UserInputType.Touch then return end
+            local point=inputObject.Position
+            if not point then return end
+            if not contains(settingsButton,point) and not contains(settingsMenu,point) then settingsMenu.Visible=false end
+            for _,row in ipairs(rows) do
+                if row.Menu and not contains(row.More,point) and not contains(row.Menu,point) then row.Menu.Visible=false;row.More.Visible=false end
+            end
+        end)
+        connect(history:GetPropertyChangedSignal("CanvasPosition"),function()
+            for _,row in ipairs(rows) do if row.Menu then row.Menu.Visible=false end end
+        end)
+    end
+    local spamCount=math.clamp(math.floor(tonumber(options.SpamCount) or 7),2,100)
+    local repeatText,repeatCount,spamUntil,spamLastAt=nil,0,0,-math.huge
+    local function recordSent(text)
+        if spamUntil>0 and os.clock()>=spamUntil then repeatCount=0;spamUntil=0 end
+        local fingerprint=text:lower():gsub("%s+"," ")
+        repeatCount=repeatText==fingerprint and repeatCount+1 or 1
+        repeatText=fingerprint;spamLastAt=os.clock()
+        if repeatCount>=spamCount and spamUntil==0 then spamUntil=os.clock()+30 end
+    end
     local slowmodeNotice = 0
-    local function showSlowmode(seconds)
+    local function showSlowmode(seconds,spam)
         slowmodeNotice=slowmodeNotice+1
         local notice=slowmodeNotice
         local deadline=os.clock()+math.max(0.1,seconds)
@@ -14120,7 +14209,7 @@ function Library:_createGlobalChat(window, category, options)
                 if hint.Text==previous then hint.Text="" end
                 return
             end
-            previous="Slowmode · Wait "..string.format("%.1f",remaining).."s"
+            previous=(spam and "Spam detected · Wait " or "Slowmode · Wait ")..string.format("%.1f",remaining).."s"
             hint.Text=previous
             task.delay(0.1,update)
         end
@@ -14132,13 +14221,16 @@ function Library:_createGlobalChat(window, category, options)
         if not text then return false end
         text = text:match("^%s*(.-)%s*$")
         if text == "" then return false end
+        if not safeMessage(text) then transientHint("Message contains unsupported text");return false end
         if self._status ~= "Preview" and self._status ~= "Connected" then hint.Text="Chat is offline · Draft kept"; return false end
+        if os.clock()<spamUntil and os.clock()-spamLastAt<slowmode+5 then showSlowmode(slowmode+5-(os.clock()-spamLastAt),true);return false end
         if os.clock() - lastSend < slowmode then showSlowmode(slowmode-(os.clock()-lastSend)); return false end
         slowmodeNotice=slowmodeNotice+1
         lastSend = os.clock()
         if not self._transport then
             local player = Players.LocalPlayer
             self:AddMessage({Text=text, UserId=player and player.UserId or 1, Username=player and player.Name or "You", DisplayName=player and player.DisplayName or "You", Hidden=self.HiddenMode, Preview=true})
+            recordSent(text)
             input.Text=""; hint.Text=""
             return true
         end
@@ -14152,18 +14244,22 @@ function Library:_createGlobalChat(window, category, options)
             hint.Text="Message timed out · Draft kept"
         end)
         task.spawn(function()
-            local ok, result, err = pcall(self._transport.Send, self._transport, text, clientId, self.HiddenMode)
+            local ok, result, err, retryAfter = pcall(self._transport.Send, self._transport, text, clientId, self.HiddenMode)
             if self._destroyed or self._generation ~= generation or self._pendingSend ~= clientId then return end
             self._pendingSend=nil
             setSending(false)
             if not ok or result == false or err then
-                if err=="rate_limited" or err=="slowmode" then showSlowmode(math.max(1,slowmode))
+                if err=="spam_detected" then
+                    spamUntil=os.clock()+30;spamLastAt=os.clock()
+                    showSlowmode(retryAfter or slowmode+5,true)
+                elseif err=="rate_limited" or err=="slowmode" then showSlowmode(math.max(1,slowmode))
                 else hint.Text="Message not sent · Draft kept" end
                 return
             end
             if type(result) ~= "table" or not self:AddMessage(result) and not (result.Id and self._ids[tostring(result.Id)]) then
                 hint.Text="Message not confirmed · Draft kept"; return
             end
+            recordSent(text)
             if input.Text:match("^%s*(.-)%s*$") == text then input.Text="" end
             hint.Text=""
         end)
