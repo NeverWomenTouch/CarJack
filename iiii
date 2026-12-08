@@ -13490,6 +13490,7 @@ function Library:CreateChatTransport(options)
     local adapter = {ManagesStatus=true, LastError=nil, _generation=0}
     local token, expiresAt, authenticating = nil, 0, false
     local lastTypingAt=-math.huge
+    local wasTyping=false
     local publicClientId
     local function clientId()
         if publicClientId then return publicClientId end
@@ -13581,15 +13582,21 @@ function Library:CreateChatTransport(options)
             end
         end)
         task.spawn(function()
+            local version=-1
             while self._generation==generation do
-                task.wait(2)
+                task.wait(0.15)
                 if self._generation~=generation then break end
                 if token and (type(options.IsVisible)~="function" or options.IsVisible()) then
-                    local code,data=call('/v1/typing','GET',nil,true,5)
-                    if self._generation==generation and type(options.OnTyping)=="function" then
-                        options.OnTyping(code==200 and type(data.users)=="table" and data.users or {})
+                    local code,data=call('/v1/typing?version='..tostring(version)..'&wait=15','GET',nil,true,20)
+                    if self._generation~=generation then break end
+                    if code==200 and type(data.users)=="table" and type(data.version)=="number" then
+                        version=data.version
+                        if type(options.OnTyping)=="function" then options.OnTyping(data.users) end
+                    else
+                        if type(options.OnTyping)=="function" then options.OnTyping({}) end
+                        task.wait(2)
                     end
-                end
+                else version=-1; task.wait(1) end
             end
         end)
         task.spawn(function()
@@ -13637,7 +13644,8 @@ function Library:CreateChatTransport(options)
     end
     function adapter:SetTyping(active)
         if not token then return end
-        if active and os.clock()-lastTypingAt<2 then return end
+        if active==wasTyping and (not active or os.clock()-lastTypingAt<2) then return end
+        wasTyping=active
         lastTypingAt=os.clock()
         local generation=self._generation
         task.spawn(function()
@@ -13710,17 +13718,18 @@ function Library:_createGlobalChat(window, category, options)
         bind(line, "Color", "Stroke")
         return line
     end
-    local root = element("Frame", {Name = "DendriteGlobalChat", Size = UDim2.new(1,-8,1,-4), Position = UDim2.fromOffset(4,2), ClipsDescendants = true}, page._frame, "Bg")
+    local root = element("Frame", {Name = "DendriteGlobalChat", BackgroundTransparency = 1, Size = UDim2.new(1,-8,1,-4), Position = UDim2.fromOffset(4,2), ClipsDescendants = true}, page._frame, "Bg")
     root:SetAttribute("DendriteNoBgImage", true)
-    corner(root, 7); stroke(root)
-    local history = element("ScrollingFrame", {Name = "Messages", BackgroundTransparency = 1, Position = UDim2.fromOffset(8,8), Size = UDim2.new(1,-16,1,-104),
+    local history = element("ScrollingFrame", {Name = "Messages", BackgroundTransparency = 1, Position = UDim2.fromOffset(8,8), Size = UDim2.new(1,-16,1,-86),
         CanvasSize = UDim2.fromOffset(0,0), ScrollBarThickness = 2, ScrollBarImageTransparency = 0.25, ScrollingDirection = Enum.ScrollingDirection.Y}, root)
     bind(history, "ScrollBarImageColor3", "Scrollbar")
     local layout = Create("UIListLayout", {Padding = UDim.new(0,10), SortOrder = Enum.SortOrder.LayoutOrder, Parent = history})
     Create("UIPadding", {PaddingLeft = UDim.new(0,4), PaddingRight = UDim.new(0,4), PaddingTop = UDim.new(0,4), PaddingBottom = UDim.new(0,8), Parent = history})
-    local short
-    local typingLabel=label(root,"",UDim2.new(0,16,1,-94),UDim2.new(1,-32,0,18),"SubText","Regular",11)
+    local short, hint
+    local typingLabel=label(root,"",UDim2.new(0,16,1,-75),UDim2.new(1,-32,0,18),"SubText","Regular",11)
     typingLabel.Name="TypingIndicator"
+    typingLabel.TextTruncate=Enum.TextTruncate.AtEnd
+    typingLabel.TextXAlignment=Enum.TextXAlignment.Left
     typingLabel.Visible=false
     typingLabel:SetAttribute("DendriteNoTranslate",true)
     local typingVersion=0
@@ -13737,7 +13746,7 @@ function Library:_createGlobalChat(window, category, options)
             end
         end
         local text=#names>2 and "Several people are typing" or #names==2 and (names[1].." and "..names[2].." are typing") or #names==1 and (names[1].." is typing") or nil
-        typingLabel.Visible=text~=nil
+        typingLabel.Visible=text~=nil and (not hint or hint.Text=="")
         if not text then typingLabel.Text="";return end
         local tick=0
         local function animate()
@@ -13752,9 +13761,11 @@ function Library:_createGlobalChat(window, category, options)
     corner(composer, 10)
     local composerStroke = stroke(composer)
     composerStroke.Transparency = 0.6
+    local inputViewport=element("Frame",{Name="MessageInputViewport",BackgroundTransparency=1,ClipsDescendants=true,
+        Position=UDim2.fromOffset(14,6),Size=UDim2.new(1,-65,0,28)},composer)
     local input = element("TextBox", {Name = "MessageInput", BackgroundTransparency = 1, Text = "", PlaceholderText = "Message...", ClearTextOnFocus = false,
-        MultiLine = false, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
-        Position = UDim2.fromOffset(14,6), Size = UDim2.new(1,-65,0,28)}, composer)
+        MultiLine = false, TextWrapped = false, TextScaled = false, ClipsDescendants = true, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
+        Position = UDim2.fromOffset(0,0), Size = UDim2.new(1,0,1,0)}, inputViewport)
     bind(input, "TextColor3", "Text"); bind(input, "PlaceholderColor3", "SubText"); bind(input, "Font", "Regular", true)
     input:SetAttribute("DendriteNoTranslate", true)
     local send = element("TextButton", {Name = "SendMessage", AutoButtonColor = false, BackgroundTransparency = 1, Text = "", Position = UDim2.new(1,-40,0,4), Size = UDim2.fromOffset(32,32)}, composer, "Accent")
@@ -13785,7 +13796,10 @@ function Library:_createGlobalChat(window, category, options)
     local function setSending(value)
         chat._sending=value; sendGlyph.Visible=not value; sending.Visible=value
     end
-    local hint = label(root, "", UDim2.new(0,16,1,-72), UDim2.new(1,-32,0,14), "SubText", "Regular", 10)
+    hint = label(root, "", UDim2.new(0,16,1,-72), UDim2.new(1,-32,0,14), "SubText", "Regular", 10)
+    connect(hint:GetPropertyChangedSignal("Text"),function()
+        typingLabel.Visible=hint.Text=="" and typingLabel.Text~=""
+    end)
     local counter = label(composer, "", UDim2.new(1,-125,1,-13), UDim2.fromOffset(70,10), "SubText", "Regular", 9)
     counter.TextXAlignment = Enum.TextXAlignment.Right
     counter.Visible=false
