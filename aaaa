@@ -400,6 +400,7 @@ do
         return true
     end
 end
+Library.SnowSettings = {Enabled=true,MaxFlakes=48}
 Library.MascotSettings = {Enabled=true,Image="rbxassetid://138945895877127",Size=Vector2.new(64,96),Seat=0.62}
 Library.GlobalChatSettings = {
     ServerIp = "77.216.221.135",
@@ -777,6 +778,7 @@ end
 function Library:Unload()
     if self._unloading then return end
     self._unloading = true
+    if self._snow then self._snow:Destroy() end
     if self._activeWindow and self._activeWindow._mascot then self._activeWindow._mascot:Destroy() end
     while self._globalChats and #self._globalChats > 0 do self._globalChats[#self._globalChats]:Destroy() end
 
@@ -12631,6 +12633,8 @@ function Library:CreateLibrary(opts)
         roundTogglesToggle = markThemeControl(group:AddToggle({ Name = "Round Toggles", Default = (Library and Library.GetRoundToggles and Library:GetRoundToggles()) or false, Callback = function(on)
             pcall(function() if Library and Library.SetRoundToggles then Library:SetRoundToggles(on == true) end end)
         end }))
+        markThemeControl(group:AddToggle({Name="Dendra",Default=not Library.MascotSettings or Library.MascotSettings.Enabled~=false,Callback=function(on) Library:SetDendraEnabled(on) end}))
+        markThemeControl(group:AddToggle({Name="Snow",Default=not Library.SnowSettings or Library.SnowSettings.Enabled~=false,Callback=function(on) Library:SetSnowEnabled(on) end}))
         radarModeDropdown = markThemeControl(group:AddDropdown({ Name = "Radar Mode", Options = { "Square", "Round" }, Default = ((Library and Library.GetRadarMode and Library:GetRadarMode()) == "round") and "Round" or "Square", Multi = false, Search = false, Placeholder = "Square", NoTranslateValue = true, Callback = function(v)
             local mode = (tostring(v or ""):lower() == "round") and "round" or "square"
             pcall(function() if Library and Library.SetRadarMode then Library:SetRadarMode(mode) end end)
@@ -13083,7 +13087,97 @@ function Library:CreateLibrary(opts)
         Window._globalChat=self:_createGlobalChat(Window,category,{Label="Global Chat"})
     end
     self:_createMascot(Window,RootGui,root)
+    Window._snowSurfaces={root,header,content}
+    self:_startSnow(Window,root)
     return Window
+end
+function Library:SetSnowEnabled(enabled)
+    self.SnowSettings=self.SnowSettings or {}
+    self.SnowSettings.Enabled=enabled==true
+    if self._snow then self._snow:SetEnabled(enabled) end
+end
+function Library:_startSnow(window,root)
+    if self._snow then self._snow:Destroy() end
+    local settings=self.SnowSettings or {Enabled=true}
+    self.SnowSettings=settings
+    local entries,count,elapsed,scan={},0,0,1
+    local cap=math.clamp(math.floor(tonumber(settings.MaxFlakes) or 48),0,96)
+    local state={}
+    self._snow=state
+    local function visible(frame)
+        local node=frame
+        while node do
+            if node:IsA("GuiObject") and not node.Visible or node:IsA("ScreenGui") and node.Enabled==false then return false end
+            node=node.Parent
+        end
+        return frame.Parent~=nil and frame.AbsoluteSize.X>0 and frame.AbsoluteSize.Y>0
+    end
+    local function add(frame,amount)
+        if not frame or not frame.Parent or entries[frame] or count>=cap then return end
+        if frame==self._radarFrame or frame:FindFirstChildOfClass("UIListLayout") or frame:FindFirstChildOfClass("UIGridLayout") then return end
+        if frame.AutomaticSize and frame.AutomaticSize~=Enum.AutomaticSize.None then return end
+        local layer=Create("Frame",{Name="DendriteSnow",BackgroundTransparency=1,Active=false,ClipsDescendants=true,Size=UDim2.new(1,0,1,0),ZIndex=0,Visible=settings.Enabled~=false,Parent=frame})
+        layer:SetAttribute("DendriteNoThemeMap",true);layer:SetAttribute("DendriteNoBgImage",true)
+        local flakes={}
+        for _=1,math.min(amount,cap-count) do
+            local diameter=math.random(3,6)
+            local flake=Create("Frame",{BackgroundTransparency=1,Active=false,Size=UDim2.fromOffset(diameter,diameter),ZIndex=0,Parent=layer})
+            for angle=0,120,60 do
+                local arm=Create("Frame",{BorderSizePixel=0,BackgroundColor3=Color3.fromRGB(210,230,238),BackgroundTransparency=math.random(55,78)/100,
+                    AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.new(0.5,0,0.5,0),Size=UDim2.new(1,0,0,1),Rotation=angle,ZIndex=0,Parent=flake})
+                arm:SetAttribute("DendriteNoBgImage",true)
+            end
+            flakes[#flakes+1]={Frame=flake,X=math.random(),Y=math.random()*frame.AbsoluteSize.Y,Speed=math.random(10,22),Phase=math.random()*6.28}
+        end
+        count=count+#flakes;entries[frame]={Layer=layer,Flakes=flakes}
+    end
+    local function refresh()
+        for frame,entry in pairs(entries) do
+            if not frame.Parent then count=count-#entry.Flakes;entry.Layer:Destroy();entries[frame]=nil end
+        end
+        for index,frame in ipairs(window._snowSurfaces or {}) do add(frame,index==1 and 12 or index==2 and 3 or 8) end
+        for _,target in ipairs(window._mascotTargets or {}) do if target.Kind=="chat" then add(target.Frame,7) end end
+        local list=self._keybindList
+        add(list and list.Parent and list:FindFirstChild("MainFrame"),6)
+        add(self._watermarkFrame,3);add(self._mobileToggleFrame,2)
+        for _,items in ipairs({self._activeNotifications or {},self._activeTopNotifications or {}}) do for _,entry in ipairs(items) do add(entry.frame,3) end end
+    end
+    local connection=SRV("RunService").Heartbeat:Connect(function(dt)
+        if settings.Enabled==false then return end
+        dt=math.min(dt,0.05);elapsed=elapsed+dt;scan=scan+dt
+        if scan>=1 then scan=0;refresh() end
+        for frame,entry in pairs(entries) do
+            local show=visible(frame)
+            entry.Layer.Visible=show
+            if show then
+                local size=frame.AbsoluteSize
+                for _,flake in ipairs(entry.Flakes) do
+                    flake.Y=flake.Y+flake.Speed*dt
+                    if flake.Y>size.Y+6 then flake.Y=-8;flake.X=math.random() end
+                    flake.Frame.Position=UDim2.fromOffset(flake.X*math.max(0,size.X-6)+math.sin(elapsed*0.6+flake.Phase)*3,flake.Y)
+                end
+            end
+        end
+    end)
+    local destroyed
+    function state:SetEnabled(enabled)
+        settings.Enabled=enabled==true
+        for frame,entry in pairs(entries) do entry.Layer.Visible=settings.Enabled and visible(frame) end
+    end
+    function state:Destroy()
+        if self.Destroyed then return end
+        self.Destroyed=true;connection:Disconnect();if destroyed then destroyed:Disconnect() end
+        for _,entry in pairs(entries) do entry.Layer:Destroy() end
+        entries={};if Library._snow==self then Library._snow=nil end
+    end
+    destroyed=root.Destroying:Connect(function() state:Destroy() end)
+    refresh()
+end
+function Library:SetDendraEnabled(enabled)
+    self.MascotSettings=self.MascotSettings or {}
+    self.MascotSettings.Enabled=enabled==true
+    local mascot=self._activeWindow and self._activeWindow._mascot
+    if mascot then mascot:SetEnabled(enabled) end
 end
 function Library:_mascotSeat(target,point,width)
     local frame=target and target.Frame
@@ -13093,28 +13187,35 @@ function Library:_mascotSeat(target,point,width)
     local node=frame
     while node do
         if node:IsA("GuiObject") then
-            if not node.Visible then return end
+            if not node.Visible and not (node==frame and target.Kind=="window") then return end
             if node~=frame and node.ClipsDescendants then
                 local a,b=node.AbsolutePosition,node.AbsoluteSize
                 if y<a.Y or y>a.Y+b.Y then return end
                 left=math.max(left,a.X);right=math.min(right,a.X+b.X)
             end
-        end
+        elseif node:IsA("ScreenGui") and node.Enabled==false then return end
         node=node.Parent
     end
     if right-left<width then return end
-    local x=target.Kind=="composer" and right-44-width/2 or point.X
+    local x=point.X
     return Vector2.new(math.clamp(x,left+width/2,right-width/2),y)
 end
 function Library:_createMascot(window,gui,root)
     local RunService=SRV("RunService")
     local settings=self.MascotSettings or {}
-    if settings.Enabled==false then return end
+    self.MascotSettings=settings
     local size=settings.Size or Vector2.new(64,96)
-    local image=Create("ImageButton",{Name="DendriteMascot",Active=true,Selectable=false,Image=settings.Image or "rbxassetid://138945895877127",BackgroundTransparency=1,AutoButtonColor=false,
+    local image=Create("ImageLabel",{Name="DendriteMascot",Active=false,Image=settings.Image or "rbxassetid://138945895877127",BackgroundTransparency=1,
         Size=UDim2.fromOffset(size.X,size.Y),AnchorPoint=Vector2.new(0.5,math.clamp(tonumber(settings.Seat) or 0.62,0.1,0.95)),ScaleType=Enum.ScaleType.Fit,ZIndex=20000,Visible=false,Parent=gui})
     image:SetAttribute("DendriteNoThemeMap",true)
     local connections,drag,current,ratio,seat={},nil,window._mascotDefault or window._mascotTargets[1],0.5,nil
+    local external={{Kind="keybinds"},{Kind="radar"}}
+    for _,target in ipairs(external) do window._mascotTargets[#window._mascotTargets+1]=target end
+    local function refreshExternal()
+        local list=self._keybindList
+        external[1].Frame=list and list.Parent and list:FindFirstChild("MainFrame") or nil
+        external[2].Frame=self._radarFrame
+    end
     local state={Image=image}
     window._mascot=state
     local function connect(signal,fn) connections[#connections+1]=signal:Connect(fn) end
@@ -13136,6 +13237,7 @@ function Library:_createMascot(window,gui,root)
         place(position)
     end
     local function nearest(point)
+        refreshExternal()
         local best,position,score
         for _,target in ipairs(window._mascotTargets) do
             local candidate=self:_mascotSeat(target,point,size.X)
@@ -13147,15 +13249,22 @@ function Library:_createMascot(window,gui,root)
         return best,position
     end
     local function beginDrag(input)
-        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
-            drag={Input=input,Offset=Vector2.new((seat and seat.X or input.Position.X)-input.Position.X,(seat and seat.Y or input.Position.Y)-input.Position.Y)}
+        if not image.Visible or not seat or settings.Enabled==false then return end
+        if input.UserInputType~=Enum.UserInputType.MouseButton1 and input.UserInputType~=Enum.UserInputType.Touch then return end
+        local point=input.Position
+        local left,top=seat.X-size.X/2,seat.Y-size.Y*image.AnchorPoint.Y
+        if point.X<left or point.X>left+size.X or point.Y<top or point.Y>top+size.Y then return end
+        local ok,objects=pcall(function() return gui.Parent:GetGuiObjectsAtPosition(point.X,point.Y) end)
+        if ok then
+            for _,object in ipairs(objects) do
+                if object:IsA("GuiButton") or object:IsA("TextBox") then return end
+            end
         end
+        drag={Input=input,Offset=Vector2.new(seat.X-point.X,seat.Y-point.Y)}
     end
-    local handle=Create("TextButton",{Name="MascotDragHandle",Active=true,BackgroundTransparency=1,Text="",AutoButtonColor=false,Size=UDim2.new(1,0,1,0),ZIndex=image.ZIndex+1,Parent=image})
-    connect(image.InputBegan,beginDrag)
-    connect(handle.InputBegan,beginDrag)
+    connect(UserInputService.InputBegan,beginDrag)
     connect(UserInputService.InputChanged,function(input)
-        if not drag or not root.Visible then return end
+        if not drag or settings.Enabled==false then return end
         if input==drag.Input or drag.Input.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseMovement then
             local point=Vector2.new(input.Position.X+drag.Offset.X,input.Position.Y+drag.Offset.Y)
             place(point)
@@ -13170,16 +13279,24 @@ function Library:_createMascot(window,gui,root)
     end)
     connect(RunService.Heartbeat,function()
         if not image.Parent or not root.Parent then return end
-        if drag then image.Visible=root.Visible;if not root.Visible then drag=nil end;return end
+        refreshExternal()
+        if settings.Enabled==false then image.Visible=false;drag=nil;return end
+        if drag then image.Visible=true;return end
         local frame=current and current.Frame
         local position=frame and self:_mascotSeat(current,Vector2.new(frame.AbsolutePosition.X+frame.AbsoluteSize.X*ratio,frame.AbsolutePosition.Y),size.X)
-        image.Visible=position~=nil and root.Visible
-        if not root.Visible then drag=nil end
+        image.Visible=position~=nil
         if position then
             if not seat or seat.X~=position.X or seat.Y~=position.Y then attach(current,position) else place(position) end
             if current.OnDock then current.OnDock(true) end
         end
     end)
+    function state:SetEnabled(enabled)
+        settings.Enabled=enabled==true
+        if not settings.Enabled then
+            drag=nil;image.Visible=false
+            if current and current.OnDock then current.OnDock(false) end
+        end
+    end
     function state:Destroy()
         if self.Destroyed then return end
         self.Destroyed=true
@@ -13191,8 +13308,9 @@ function Library:_createMascot(window,gui,root)
     connect(root.Destroying,function() state:Destroy() end)
     if current then
         local frame=current.Frame
-        local position=self:_mascotSeat(current,Vector2.new(frame.AbsolutePosition.X+frame.AbsoluteSize.X/2,frame.AbsolutePosition.Y),size.X)
-        if position then attach(current,position);image.Visible=true end
+        local x=current.Kind=="composer" and frame.AbsolutePosition.X+frame.AbsoluteSize.X-44-size.X/2 or frame.AbsolutePosition.X+frame.AbsoluteSize.X/2
+        local position=self:_mascotSeat(current,Vector2.new(x,frame.AbsolutePosition.Y),size.X)
+        if position and settings.Enabled~=false then attach(current,position);image.Visible=true end
     end
 end
 function Library:MakeWindow(o) return self:CreateLibrary(o) end
@@ -13932,17 +14050,17 @@ function Library:_createGlobalChat(window, category, options)
     local layout = Create("UIListLayout", {Padding = UDim.new(0,10), SortOrder = Enum.SortOrder.LayoutOrder, Parent = history})
     Create("UIPadding", {PaddingLeft = UDim.new(0,4), PaddingRight = UDim.new(0,4), PaddingTop = UDim.new(0,4), PaddingBottom = UDim.new(0,8), Parent = history})
     local short, hint
-    local typingLabel=label(root,"",UDim2.new(0,16,1,-67),UDim2.new(1,-32,0,18),"SubText","Regular",11)
+    local typingLabel=label(root,"",UDim2.new(0,16,1,-59),UDim2.new(1,-32,0,18),"SubText","Regular",11)
     typingLabel.Name="TypingIndicator"
     typingLabel.TextTruncate=Enum.TextTruncate.AtEnd
     typingLabel.TextXAlignment=Enum.TextXAlignment.Left
     typingLabel.Visible=false
     typingLabel:SetAttribute("DendriteNoTranslate",true)
-    local replyLabel=label(root,"",UDim2.new(0,16,1,-67),UDim2.new(1,-62,0,18),"Accent","Medium",11)
+    local replyLabel=label(root,"",UDim2.new(0,16,1,-59),UDim2.new(1,-62,0,18),"Accent","Medium",11)
     replyLabel.Name="ReplyingTo";replyLabel.Visible=false;replyLabel.TextTruncate=Enum.TextTruncate.AtEnd
     replyLabel:SetAttribute("DendriteNoTranslate",true)
     local replyCancel=element("TextButton",{Name="CancelReply",Text="×",TextSize=16,AutoButtonColor=false,BackgroundTransparency=1,
-        Visible=false,Position=UDim2.new(1,-34,1,-68),Size=UDim2.fromOffset(20,20)},root)
+        Visible=false,Position=UDim2.new(1,-34,1,-60),Size=UDim2.fromOffset(20,20)},root)
     bind(replyCancel,"TextColor3","SubText");bind(replyCancel,"Font","Medium",true)
     function chat:SetReply(message)
         self._replyTarget=message and message.Id and table.clone(message) or nil
@@ -13981,7 +14099,7 @@ function Library:_createGlobalChat(window, category, options)
         end
         animate()
     end
-    local composer = element("Frame", {Name = "ChatComposer", AnchorPoint = Vector2.new(0,1), Position = UDim2.new(0,12,1,-12), Size = UDim2.new(1,-24,0,32),BackgroundTransparency=1}, root, "Panel")
+    local composer = element("Frame", {Name = "ChatComposer", AnchorPoint = Vector2.new(0,1), Position = UDim2.new(0,12,1,-4), Size = UDim2.new(1,-24,0,32),BackgroundTransparency=0}, root, "Panel")
     corner(composer, 10)
     window._mascotTargets=window._mascotTargets or {}
     local mascotDock={Frame=composer,Kind="composer"}
@@ -13989,8 +14107,8 @@ function Library:_createGlobalChat(window, category, options)
     window._mascotTargets[#window._mascotTargets+1]=mascotDock
     window._mascotDefault=window._mascotDefault or mascotDock
     local composerStroke = stroke(composer)
-    composerStroke.Transparency = 1
-    composerStroke.Enabled=false
+    composerStroke.Transparency = 0.6
+    composerStroke.Enabled=true
     local inputViewport=element("Frame",{Name="MessageInputViewport",BackgroundTransparency=1,ClipsDescendants=true,
         Position=UDim2.fromOffset(44,2),Size=UDim2.new(1,-95,0,28)},composer)
     local input = element("TextBox", {Name = "MessageInput", BackgroundTransparency = 1, Text = "", PlaceholderText = "Message...", ClearTextOnFocus = false,
@@ -14076,7 +14194,7 @@ function Library:_createGlobalChat(window, category, options)
     local function setSending(value)
         chat._sending=value; sendGlyph.Visible=not value; sending.Visible=value
     end
-    hint = label(root, "", UDim2.new(0,16,1,-64), UDim2.new(1,-32,0,14), "SubText", "Regular", 10)
+    hint = label(root, "", UDim2.new(0,16,1,-56), UDim2.new(1,-32,0,14), "SubText", "Regular", 10)
     local hintVersion=0
     local function transientHint(text)
         hintVersion=hintVersion+1
