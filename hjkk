@@ -687,6 +687,7 @@ end
 function Library:Unload()
     if self._unloading then return end
     self._unloading = true
+    while self._globalChats and #self._globalChats > 0 do self._globalChats[#self._globalChats]:Destroy() end
 
     pcall(function()
         if self._openKeybindCtxClose and type(self._openKeybindCtxClose) == "function" then
@@ -4946,6 +4947,7 @@ function Library:CreateLibrary(opts)
             subBtn.MouseEnter:Connect(function() if Category._selectedPage ~= Page then T(subBtn, 0.12, {TextColor3 = Theme.Text}):Play() end end)
             subBtn.MouseLeave:Connect(function() if Category._selectedPage ~= Page then T(subBtn, 0.12, {TextColor3 = Theme.SubText}):Play() end end)
             local pageFrame = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.fromScale(1,1), Visible = false, Parent = pageArea})
+            Page._frame, Page._tabButton, Page._category = pageFrame, subBtn, Category
             local cols = {}
             do
             local pad = 4
@@ -12677,6 +12679,9 @@ function Library:CreateLibrary(opts)
         return themeUI
     end
     
+    Window.AddGlobalChat = function(self, category, options)
+        return Library:_createGlobalChat(Window, category, options)
+    end
     Window.AddConfigSystem = function(self, group, opts)
         opts = opts or {}
         if not group or type(group) ~= "table" or not group.AddDropdown then return nil end
@@ -13204,6 +13209,7 @@ function Library:ApplyTheme(themePatch, fontsPatch)
         end
     end
 
+    for _, chat in ipairs(self._globalChats or {}) do chat:_ApplyTheme() end
 	pcall(function() if self._applyBackgroundImage then self:_applyBackgroundImage() end end)
 
     pcall(function()
@@ -13416,6 +13422,285 @@ function Library:LibraryKeybind(key)
     self._syncToggle = syncToggle
 end
 
+
+function Library:_createGlobalChat(window, category, options)
+    options = options or {}
+    local Players = SRV("Players")
+    assert(type(category) == "table" and type(category.AddSection) == "function", "AddGlobalChat expects a category created with Window:AddCategory")
+    local page = category:AddSection({Name = tostring(options.Label or "Global Chat"), Columns = 1})
+    for _, column in ipairs(page._columnsFrames or {}) do column:Destroy() end
+    page._columnsFrames = {}
+    local chat = {Page = page, _messages = {}, _ids = {}, _connections = {}, _generation = 0, _status = "Preview", _destroyed = false}
+    local limit = math.clamp(math.floor(tonumber(options.MaxMessages) or 150), 2, 300)
+    local maxLength = math.clamp(math.floor(tonumber(options.MaxLength) or 500), 1, 2000)
+    local bindings = setmetatable({}, {__mode = "k"})
+    local rows, order, lastSend = {}, 0, -math.huge
+    local owner = self
+    local function connect(signal, callback)
+        local connection = signal:Connect(callback)
+        chat._connections[#chat._connections + 1] = connection
+        return connection
+    end
+    local function bind(node, property, role, font)
+        bindings[node] = bindings[node] or {}
+        bindings[node][property] = {role, font}
+        node[property] = font and Fonts[role] or type(role) == "function" and role() or Theme[role]
+        return node
+    end
+    local function element(kind, props, parent, color)
+        props.Parent = parent
+        props.BorderSizePixel = 0
+        local node = Create(kind, props)
+        if color then bind(node, "BackgroundColor3", color) end
+        return node
+    end
+    local function label(parent, text, position, size, role, font, textSize)
+        local node = element("TextLabel", {BackgroundTransparency = 1, Text = text, Position = position, Size = size,
+            TextSize = textSize or 13, TextXAlignment = Enum.TextXAlignment.Left, RichText = false}, parent)
+        bind(node, "TextColor3", role or "Text")
+        bind(node, "Font", font or "Regular", true)
+        return node
+    end
+    local function corner(node, radius) Create("UICorner", {CornerRadius = UDim.new(0, radius or 6), Parent = node}) end
+    local function stroke(node)
+        local line = Create("UIStroke", {Thickness = 1, Transparency = 0.35, Parent = node})
+        bind(line, "Color", "Stroke")
+    end
+    local root = element("Frame", {Name = "DendriteGlobalChat", Size = UDim2.new(1,-8,1,-4), Position = UDim2.fromOffset(4,2), ClipsDescendants = true}, page._frame, "Bg")
+    root:SetAttribute("DendriteNoBgImage", true)
+    corner(root, 7); stroke(root)
+    local header = element("Frame", {Size = UDim2.new(1,0,0,58)}, root, "Panel")
+    label(header, tostring(options.Label or "Global Chat"), UDim2.fromOffset(14,9), UDim2.new(1,-116,0,20), "Text", "Bold", 15)
+    label(header, "One conversation. Every game.", UDim2.fromOffset(14,31), UDim2.new(1,-28,0,16), "SubText", "Regular", 11)
+    local statusDot = element("Frame", {Size = UDim2.fromOffset(6,6), Position = UDim2.new(1,-88,0,19)}, header, "Accent")
+    corner(statusDot, 3)
+    local status = label(header, "PREVIEW", UDim2.new(1,-75,0,12), UDim2.fromOffset(66,20), "SubText", "Medium", 10)
+    local divider = element("Frame", {Size = UDim2.new(1,0,0,1), Position = UDim2.fromOffset(0,58)}, root, "Stroke")
+    local notice = label(root, "Preview conversation · Messages stay on this device", UDim2.fromOffset(14,66), UDim2.new(1,-28,0,16), "SubText", "Regular", 10)
+    local history = element("ScrollingFrame", {Name = "Messages", BackgroundTransparency = 1, Position = UDim2.fromOffset(6,90), Size = UDim2.new(1,-12,1,-184),
+        CanvasSize = UDim2.fromOffset(0,0), ScrollBarThickness = 2, ScrollBarImageTransparency = 0.25, ScrollingDirection = Enum.ScrollingDirection.Y}, root)
+    bind(history, "ScrollBarImageColor3", "Scrollbar")
+    local layout = Create("UIListLayout", {Padding = UDim.new(0,6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = history})
+    Create("UIPadding", {PaddingLeft = UDim.new(0,4), PaddingRight = UDim.new(0,4), PaddingTop = UDim.new(0,4), PaddingBottom = UDim.new(0,8), Parent = history})
+    local composer = element("Frame", {AnchorPoint = Vector2.new(0,1), Position = UDim2.new(0,12,1,-12), Size = UDim2.new(1,-24,0,70)}, root, "Panel")
+    corner(composer, 6); stroke(composer)
+    local input = element("TextBox", {Name = "MessageInput", BackgroundTransparency = 1, Text = "", PlaceholderText = "Message global chat...", ClearTextOnFocus = false,
+        MultiLine = false, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center,
+        Position = UDim2.fromOffset(11,3), Size = UDim2.new(1,-85,0,35)}, composer)
+    bind(input, "TextColor3", "Text"); bind(input, "PlaceholderColor3", "SubText"); bind(input, "Font", "Regular", true)
+    input:SetAttribute("DendriteNoTranslate", true)
+    local send = element("TextButton", {AutoButtonColor = false, Text = "Send", TextSize = 12, Position = UDim2.new(1,-65,0,9), Size = UDim2.fromOffset(55,26)}, composer, "Button")
+    corner(send, 5); bind(send, "TextColor3", "Accent"); bind(send, "Font", "Medium", true)
+    local hint = label(composer, "Enter to send · Be kind", UDim2.fromOffset(11,45), UDim2.new(1,-83,0,14), "SubText", "Regular", 10)
+    local counter = label(composer, "0 / " .. maxLength, UDim2.new(1,-75,0,45), UDim2.fromOffset(64,14), "SubText", "Regular", 10)
+    counter.TextXAlignment = Enum.TextXAlignment.Right
+    local unread = element("TextButton", {Visible = false, AutoButtonColor = false, Text = "New messages ↓", TextSize = 11, AnchorPoint = Vector2.new(0.5,1), Position = UDim2.new(0.5,0,1,-99), Size = UDim2.fromOffset(126,24)}, root, "Button")
+    corner(unread, 12); stroke(unread); bind(unread, "TextColor3", "Accent"); bind(unread, "Font", "Medium", true)
+    local scrollRequested = false
+    local function scrollBottom()
+        history.CanvasPosition = Vector2.new(0, math.max(0, layout.AbsoluteContentSize.Y + 12 - history.AbsoluteSize.Y))
+        unread.Visible = false
+    end
+    local function measure(row)
+        if not row.Frame.Parent then return end
+        local width = math.max(80, history.AbsoluteSize.X - 74)
+        local bounds = TextService:GetTextSize(row.Message.Text, 13, Fonts.Regular, Vector2.new(width, 100000))
+        row.Frame.Size = UDim2.new(1,-4,0,math.max(61, bounds.Y + 34))
+        row.Body.Size = UDim2.new(1,-66,0,bounds.Y + 3)
+    end
+    local function short(value, length)
+        local text = tostring(value or ""):gsub("[%z\1-\8\11\12\14-\31]", "")
+        if not utf8.len(text) then return nil end
+        local offset = utf8.offset(text, length + 1)
+        return offset and text:sub(1,offset-1) or text
+    end
+    function chat:_ApplyTheme()
+        for node, properties in pairs(bindings) do
+            if node.Parent then
+                for property, binding in pairs(properties) do
+                    local role = binding[1]
+                    node[property] = binding[2] and Fonts[role] or type(role) == "function" and role() or Theme[role]
+                end
+            else bindings[node] = nil end
+        end
+        for _, row in ipairs(rows) do measure(row) end
+    end
+    function chat:SetStatus(value)
+        if self._destroyed then return end
+        local allowed = {Preview=true, Connecting=true, Connected=true, Offline=true}
+        value = allowed[value] and value or "Offline"
+        self._status = value
+        status.Text = value:upper()
+        bind(statusDot, "BackgroundColor3", value == "Connected" and "Good" or value == "Preview" and "Accent" or "SubText")
+        notice.Text = value == "Preview" and "Preview conversation · Messages stay on this device" or value == "Connected" and "Community chat · Messages are shared across games" or value == "Connecting" and "Connecting to community chat..." or "Chat is offline · Your draft stays here"
+        send.Active = value == "Connected" or value == "Preview"
+    end
+    function chat:GetStatus() return self._status end
+    function chat:AddMessage(message)
+        if self._destroyed or type(message) ~= "table" then return false end
+        if type(message.Text) ~= "string" then return false end
+        local text = short(message.Text, maxLength)
+        if not text or not text:find("%S") then return false end
+        local id = message.Id and short(message.Id, 128)
+        if id and self._ids[id] then return false end
+        local userId = tonumber(message.UserId)
+        if not userId or userId < 1 or userId ~= math.floor(userId) or userId == math.huge then return false end
+        local username = short(message.Username or "Unknown", 32) or "Unknown"
+        local name = short(message.DisplayName or username, 48) or "Unknown"
+        local timestamp = tonumber(message.Timestamp) or os.time()
+        if timestamp ~= timestamp or timestamp < 0 or timestamp > 32503680000 then timestamp = os.time() end
+        local normalized = {Id=id, Text=text, UserId=userId, Username=username, DisplayName=name, Timestamp=timestamp, Preview=message.Preview==true}
+        local atBottom = history.CanvasPosition.Y + history.AbsoluteSize.Y >= layout.AbsoluteContentSize.Y - 48
+        order = order + 1
+        local isOwn = Players.LocalPlayer and userId == Players.LocalPlayer.UserId
+        local frame = element("Frame", {Name = "ChatMessage", LayoutOrder = order, Size = UDim2.new(1,-4,0,61)}, history,
+            isOwn and function() return Theme.Panel:Lerp(Theme.Accent, 0.06) end or "Bg")
+        corner(frame, 6)
+        local avatar = element("ImageLabel", {BackgroundTransparency = 1, Position = UDim2.fromOffset(8,9), Size = UDim2.fromOffset(32,32),
+            Image = "rbxthumb://type=AvatarHeadShot&id=" .. userId .. "&w=150&h=150", ScaleType = Enum.ScaleType.Fit}, frame)
+        corner(avatar, 16)
+        local sender = label(frame, name, UDim2.fromOffset(50,7), UDim2.new(1,-139,0,18), isOwn and "Accent" or "Text", "Medium", 12)
+        sender.TextTruncate = Enum.TextTruncate.AtEnd
+        sender:SetAttribute("DendriteNoTranslate", true)
+        local clock = label(frame, normalized.Preview and "Preview" or os.date("%H:%M", timestamp), UDim2.new(1,-78,0,9), UDim2.fromOffset(66,14), "SubText", "Regular", 10)
+        clock.TextXAlignment = Enum.TextXAlignment.Right
+        clock:SetAttribute("DendriteNoTranslate", true)
+        local body = label(frame, text, UDim2.fromOffset(50,28), UDim2.new(1,-66,0,24), "Text", "Regular", 13)
+        body.TextWrapped = true; body.TextYAlignment = Enum.TextYAlignment.Top
+        body:SetAttribute("DendriteNoTranslate", true)
+        local row = {Frame=frame, Body=body, Message=normalized}
+        rows[#rows+1] = row; self._messages[#self._messages+1] = normalized
+        if id then self._ids[id] = true end
+        measure(row)
+        if #rows > limit then
+            local old = table.remove(rows,1); local removed = table.remove(self._messages,1)
+            if removed.Id then self._ids[removed.Id] = nil end
+            old.Frame:Destroy()
+        end
+        body.TextTransparency = 1; T(body,0.16,{TextTransparency=0}):Play()
+        if atBottom then scrollRequested = true else unread.Visible = true end
+        task.defer(function() if not self._destroyed and scrollRequested then scrollRequested=false; scrollBottom() end end)
+        return true
+    end
+    function chat:GetMessages()
+        local copy = {}
+        for i, message in ipairs(self._messages) do copy[i] = table.clone(message) end
+        return copy
+    end
+    function chat:Clear()
+        for _, row in ipairs(rows) do row.Frame:Destroy() end
+        rows = {}; self._messages = {}; self._ids = {}; unread.Visible = false
+    end
+    local function closeTransport(connection)
+        if type(connection) == "function" then pcall(connection)
+        elseif connection then pcall(function() connection:Disconnect() end) end
+    end
+    function chat:SetTransport(adapter)
+        if self._destroyed then return false end
+        if adapter ~= nil and (type(adapter) ~= "table" or type(adapter.Send) ~= "function") then return false end
+        self._generation = self._generation + 1
+        self._pendingSend = nil
+        self._sending = false; send.Text = "Send"
+        closeTransport(self._subscription); self._subscription = nil
+        self._transport = adapter
+        if not adapter then self:SetStatus("Preview"); return true end
+        self:Clear(); self:SetStatus("Connecting")
+        local generation = self._generation
+        task.spawn(function()
+            local ok, subscription = pcall(function()
+                if adapter.Connect then
+                    return adapter:Connect(function(message)
+                        if not self._destroyed and self._generation == generation then self:AddMessage(message) end
+                    end, function(state)
+                        if not self._destroyed and self._generation == generation then self:SetStatus(state) end
+                    end)
+                end
+            end)
+            if self._destroyed or self._generation ~= generation then closeTransport(subscription); return end
+            if not ok then self:SetStatus("Offline"); hint.Text = "Connection failed · Try reconnecting"; return end
+            self._subscription = subscription
+            if self._status == "Connecting" then self:SetStatus("Connected") end
+        end)
+        return true
+    end
+    function chat:Send(text)
+        if self._destroyed or self._sending then return false end
+        text = short(text or input.Text, maxLength)
+        if not text then return false end
+        text = text:match("^%s*(.-)%s*$")
+        if text == "" then return false end
+        if self._status ~= "Preview" and self._status ~= "Connected" then hint.Text="Chat is offline · Draft kept"; return false end
+        if os.clock() - lastSend < 1 then hint.Text="Wait a moment before sending again"; return false end
+        lastSend = os.clock()
+        if not self._transport then
+            local player = Players.LocalPlayer
+            self:AddMessage({Text=text, UserId=player and player.UserId or 1, Username=player and player.Name or "You", DisplayName=player and player.DisplayName or "You", Preview=true})
+            input.Text=""; hint.Text="Preview message · Only visible to you"
+            return true
+        end
+        self._sending = true; send.Text="..."
+        local generation = self._generation
+        local clientId = HttpService:GenerateGUID(false)
+        self._pendingSend = clientId
+        task.delay(math.clamp(tonumber(options.SendTimeout) or 15, 3, 60),function()
+            if self._destroyed or self._generation ~= generation or self._pendingSend ~= clientId then return end
+            self._pendingSend=nil; self._sending=false; send.Text="Send"
+            hint.Text="Message timed out · Draft kept"
+        end)
+        task.spawn(function()
+            local ok, result, err = pcall(self._transport.Send, self._transport, text, clientId)
+            if self._destroyed or self._generation ~= generation or self._pendingSend ~= clientId then return end
+            self._pendingSend=nil
+            self._sending=false; send.Text="Send"
+            if not ok or result == false or err then hint.Text="Message not sent · Draft kept"; return end
+            if type(result) == "table" then self:AddMessage(result) end
+            if input.Text:match("^%s*(.-)%s*$") == text then input.Text="" end
+            hint.Text="Enter to send · Be kind"
+        end)
+        return true
+    end
+    function chat:Select() category:Select(); page:Select() end
+    function chat:Destroy()
+        if self._destroyed then return end
+        self._destroyed=true; self._generation=self._generation+1
+        closeTransport(self._subscription)
+        for _, connection in ipairs(self._connections) do connection:Disconnect() end
+        self._connections={}; self._messages={}; self._ids={}; rows={}
+        local index = table.find(owner._globalChats or {},self)
+        if index then table.remove(owner._globalChats,index) end
+        index=table.find(category._pages or {},page)
+        if index then table.remove(category._pages,index) end
+        page._frame:Destroy(); page._tabButton:Destroy()
+        if category._selectedPage == page then category._selectedPage=nil; if not owner._unloading and category._pages[1] then category._pages[1]:Select() end end
+    end
+    connect(layout:GetPropertyChangedSignal("AbsoluteContentSize"),function()
+        history.CanvasSize=UDim2.fromOffset(0,layout.AbsoluteContentSize.Y+12)
+        if scrollRequested then scrollRequested=false; scrollBottom() end
+    end)
+    connect(history:GetPropertyChangedSignal("AbsoluteSize"),function() for _, row in ipairs(rows) do measure(row) end end)
+    connect(input:GetPropertyChangedSignal("Text"),function()
+        local clean = short(input.Text,maxLength) or ""
+        if input.Text ~= clean then input.Text=clean end
+        counter.Text=tostring(utf8.len(clean) or 0).." / "..maxLength
+    end)
+    connect(input.FocusLost,function(enterPressed) if enterPressed then chat:Send() end end)
+    connect(send.MouseButton1Click,function() chat:Send() end)
+    connect(send.MouseEnter,function() T(send,0.12,{BackgroundColor3=Theme.Hover}):Play() end)
+    connect(send.MouseLeave,function() T(send,0.12,{BackgroundColor3=Theme.Button}):Play() end)
+    connect(unread.MouseButton1Click,scrollBottom)
+    self._globalChats=self._globalChats or {}; self._globalChats[#self._globalChats+1]=chat
+    if options.Preview ~= false and not options.Transport then
+        chat:AddMessage({Id="preview-1",UserId=1,Username="builderman",DisplayName="Alex",Text="The new chat fits Dendrite so well. Anyone trying a new theme?",Preview=true})
+        chat:AddMessage({Id="preview-2",UserId=156,Username="Shedletsky",DisplayName="Sam",Text="Yeah, the green accent looks clean. Nice having everyone in one place.",Preview=true})
+    end
+    if options.Transport then chat:SetTransport(options.Transport) else chat:SetStatus("Preview") end
+    return chat
+end
+
+function Library:AddGlobalChat(category, options)
+    assert(self._activeWindow,"Create a window before adding global chat")
+    return self:_createGlobalChat(self._activeWindow,category,options)
+end
 
 function Library:AddConfigSystem(group, opts)
     if self and self._activeWindow and self._activeWindow.AddConfigSystem then
