@@ -13909,12 +13909,18 @@ function Library:_createGlobalChat(window, category, options)
         local width = math.max(60, history.AbsoluteSize.X - 88)
         local bounds = TextService:GetTextSize(row.Body.Text, 13, Fonts.Regular, Vector2.new(width, 100000))
         local nameBounds = TextService:GetTextSize(row.Message.DisplayName,12,Fonts.Medium,Vector2.new(width,100000))
-        local quoted=row.Quote and row.Quote.Visible and 36 or 0
-        local bubbleWidth = math.min(width+24,math.max(quoted>0 and 206 or 146,bounds.X+24,nameBounds.X+24))
-        row.Frame.Size = UDim2.new(1,-4,0,math.max(row.Own and 72 or 76,bounds.Y+(row.Own and 54 or 56)+quoted))
-        row.Bubble.Size = UDim2.new(0,bubbleWidth,1,-2)
-        row.Bubble.Position = row.Own and UDim2.new(1,-bubbleWidth-44,0,1) or UDim2.fromOffset(44,1)
-        row.Body.Position=UDim2.fromOffset(12,28+quoted)
+        local quoted=row.Quote and row.Quote.Visible and 38 or 0
+        local bubbleWidth = math.min(width+24,math.max(146,bounds.X+24,nameBounds.X+24))
+        row.Frame.Size = UDim2.new(1,-4,0,math.max(row.Own and 72 or 76,bounds.Y+(row.Own and 54 or 56))+quoted)
+        row.Bubble.Size = UDim2.new(0,bubbleWidth,1,-2-quoted)
+        row.Bubble.Position = row.Own and UDim2.new(1,-bubbleWidth-44,0,1+quoted) or UDim2.fromOffset(44,1+quoted)
+        row.Avatar.Position=row.Own and UDim2.new(1,-34,0,8+quoted) or UDim2.fromOffset(2,8+quoted)
+        row.AvatarPlate.Position=row.Own and UDim2.new(1,-36,0,6+quoted) or UDim2.fromOffset(0,6+quoted)
+        if row.Quote then
+            row.Quote.Position=row.Own and UDim2.new(1,-bubbleWidth-44,0,1) or UDim2.fromOffset(44,1)
+            row.Quote.Size=UDim2.fromOffset(bubbleWidth,32)
+        end
+        row.Body.Position=UDim2.fromOffset(12,28)
         row.Body.Size = UDim2.new(1,-24,0,bounds.Y+3)
     end
     short = function(value, length)
@@ -14001,7 +14007,8 @@ function Library:_createGlobalChat(window, category, options)
             local reply=row.Message.ReplyTo
             row.Quote.Visible=not hidden or row.Revealed==true
             local blockedReply=reply and blocked[senderKey(reply)]
-            row.QuoteText.Text=reply.Deleted and "Original message deleted" or blockedReply and "Reply to Blocked User · Blocked user message" or ("Reply to "..(reply.DisplayName or "Hidden User").." · "..(reply.Text or "")):gsub("\n"," ")
+            row.QuoteName.Text=reply.Deleted and "Reply" or "Reply to "..(blockedReply and "Blocked User" or reply.DisplayName or "Hidden User")
+            row.QuoteText.Text=(reply.Deleted and "Original message deleted" or blockedReply and "Blocked user message" or reply.Text or ""):gsub("\n"," ")
         end
         if row.Action then row.Action.Text=row.Own and "Delete message" or hidden and "Unblock user" or "Block user" end
         measure(row)
@@ -14110,11 +14117,15 @@ function Library:_createGlobalChat(window, category, options)
         local body = label(bubble, text, UDim2.fromOffset(12,28), UDim2.new(1,-24,0,24), "Text", "Regular", 13)
         body.TextWrapped = true; body.TextYAlignment = Enum.TextYAlignment.Top
         body:SetAttribute("DendriteNoTranslate", true)
-        local row = {Frame=frame, Bubble=bubble, Body=body, Sender=sender, Message=normalized, Own=isOwn,Connections={}}
+        local row = {Frame=frame, Bubble=bubble, Body=body, Sender=sender, Message=normalized, Own=isOwn,Avatar=avatar,AvatarPlate=avatarPlate,Connections={}}
         if normalized.ReplyTo then
-            row.Quote=element("Frame",{Name="ReplyQuote",BackgroundTransparency=0.15,Position=UDim2.fromOffset(12,28),Size=UDim2.new(1,-24,0,30)},bubble,"Button")
-            corner(row.Quote,5)
-            row.QuoteText=label(row.Quote,"",UDim2.fromOffset(8,0),UDim2.new(1,-16,1,0),"SubText","Regular",11)
+            row.Quote=element("Frame",{Name="ReplyQuote",BackgroundTransparency=1,Size=UDim2.fromOffset(146,32)},frame)
+            local quoteRail=element("Frame",{Name="ReplyReferenceAccent",BorderSizePixel=0,BackgroundTransparency=0.25,Position=UDim2.fromOffset(3,3),Size=UDim2.fromOffset(2,26)},row.Quote,"Accent")
+            corner(quoteRail,1)
+            row.QuoteName=label(row.Quote,"",UDim2.fromOffset(12,0),UDim2.new(1,-16,0,15),"Accent","Medium",11)
+            row.QuoteName.TextTruncate=Enum.TextTruncate.AtEnd
+            row.QuoteName:SetAttribute("DendriteNoTranslate",true)
+            row.QuoteText=label(row.Quote,"",UDim2.fromOffset(12,16),UDim2.new(1,-16,0,14),"SubText","Regular",10)
             row.QuoteText.TextTruncate=Enum.TextTruncate.AtEnd
             row.QuoteText:SetAttribute("DendriteNoTranslate",true)
         end
