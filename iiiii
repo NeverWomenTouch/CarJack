@@ -13825,7 +13825,7 @@ function Library:_createGlobalChat(window, category, options)
         local bounds = TextService:GetTextSize(row.Message.Text, 13, Fonts.Regular, Vector2.new(width, 100000))
         local nameBounds = TextService:GetTextSize(row.Message.DisplayName,12,Fonts.Medium,Vector2.new(width,100000))
         local bubbleWidth = math.min(width+24,math.max(146,bounds.X+24,nameBounds.X+24))
-        row.Frame.Size = UDim2.new(1,-4,0,math.max(72,bounds.Y+54))
+        row.Frame.Size = UDim2.new(1,-4,0,math.max(row.Own and 72 or 86,bounds.Y+(row.Own and 54 or 66)))
         row.Bubble.Size = UDim2.new(0,bubbleWidth,1,-2)
         row.Bubble.Position = row.Own and UDim2.new(1,-bubbleWidth-44,0,1) or UDim2.fromOffset(44,1)
         row.Body.Size = UDim2.new(1,-24,0,bounds.Y+3)
@@ -13909,19 +13909,35 @@ function Library:_createGlobalChat(window, category, options)
         if normalized.SenderId and self._viewerId then isOwn=normalized.SenderId==self._viewerId end
         local frame = element("Frame", {Name = "ChatMessage", BackgroundTransparency = 1, LayoutOrder = order, Size = UDim2.new(1,-4,0,72)}, history)
         local bubble = element("Frame", {Name = "MessageBubble", BackgroundTransparency = isOwn and 0.04 or 0.12, Size = UDim2.new(1,-52,1,-2), Position = UDim2.fromOffset(44,1)}, frame,
-            isOwn and function() return Theme.Panel:Lerp(Theme.Accent, 0.075) end or "Panel")
+            isOwn and function() return Theme.Panel:Lerp(Theme.Accent, 0.075) end or function() return Theme.Panel:Lerp(Theme.Accent,0.025) end)
         corner(bubble,9)
-        local bubbleStroke=stroke(bubble); bubbleStroke.Transparency=isOwn and 0.65 or 0.88
+        local bubbleStroke=stroke(bubble); bubbleStroke.Transparency=isOwn and 0.65 or 0.58
+        if not isOwn then
+            bind(bubbleStroke,"Color",function() return Theme.Stroke:Lerp(Theme.Accent,0.18) end)
+            local header=element("Frame",{Name="IncomingMessageHeader",BorderSizePixel=0,BackgroundTransparency=0.45,
+                Position=UDim2.fromOffset(1,1),Size=UDim2.new(1,-2,0,29)},bubble,function() return Theme.Panel:Lerp(Theme.Accent,0.06) end)
+            corner(header,8)
+            local divider=element("Frame",{Name="IncomingMessageDivider",BorderSizePixel=0,BackgroundTransparency=0.72,
+                Position=UDim2.fromOffset(12,30),Size=UDim2.new(1,-24,0,1)},bubble,"Stroke")
+            local marker=element("Frame",{Name="IncomingMessageAccent",BorderSizePixel=0,BackgroundTransparency=0.28,
+                Position=UDim2.fromOffset(9,9),Size=UDim2.fromOffset(2,12)},bubble,"Accent")
+            corner(marker,1)
+            local avatarPlate=element("Frame",{Name="IncomingAvatarPlate",BorderSizePixel=0,BackgroundTransparency=0.12,
+                Position=UDim2.fromOffset(0,6),Size=UDim2.fromOffset(34,34)},frame,"Panel")
+            corner(avatarPlate,17)
+            local avatarStroke=stroke(avatarPlate);avatarStroke.Transparency=0.66
+            bind(avatarStroke,"Color",function() return Theme.Stroke:Lerp(Theme.Accent,0.3) end)
+        end
         local avatar = element("ImageLabel", {BackgroundTransparency = 1, Position = isOwn and UDim2.new(1,-34,0,8) or UDim2.fromOffset(2,8), Size = UDim2.fromOffset(30,30),
             Image = "rbxthumb://type=AvatarHeadShot&id=" .. userId .. "&w=150&h=150", ScaleType = Enum.ScaleType.Fit}, frame)
         corner(avatar, 16)
-        local sender = label(bubble, name, UDim2.fromOffset(12,7), UDim2.new(1,-24,0,17), "Accent", "Medium", 12)
+        local sender = label(bubble, name, UDim2.fromOffset(isOwn and 12 or 17,7), UDim2.new(1,isOwn and -24 or -29,0,17), "Accent", "Medium", 12)
         sender.TextTruncate = Enum.TextTruncate.AtEnd
         sender:SetAttribute("DendriteNoTranslate", true)
         local clock = label(bubble, os.date("%H:%M", timestamp), UDim2.new(1,-60,1,-19), UDim2.fromOffset(48,12), "SubText", "Regular", 9)
         clock.TextXAlignment = Enum.TextXAlignment.Right
         clock:SetAttribute("DendriteNoTranslate", true)
-        local body = label(bubble, text, UDim2.fromOffset(12,28), UDim2.new(1,-24,0,24), "Text", "Regular", 13)
+        local body = label(bubble, text, UDim2.fromOffset(12,isOwn and 28 or 39), UDim2.new(1,-24,0,24), "Text", "Regular", 13)
         body.TextWrapped = true; body.TextYAlignment = Enum.TextYAlignment.Top
         body:SetAttribute("DendriteNoTranslate", true)
         local row = {Frame=frame, Bubble=bubble, Body=body, Message=normalized, Own=isOwn}
