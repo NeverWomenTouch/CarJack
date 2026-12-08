@@ -13619,6 +13619,7 @@ function Library:CreateChatTransport(options)
                     if status==200 and type(data.messages)=="table" and type(data.cursor)=="number" and data.cursor>=0 then
                         failures=0; self.LastError=nil
                         report("Connected")
+                        for _,id in ipairs(type(data.deleted)=="table" and data.deleted or {}) do onMessage({Id=id,Deleted=true}) end
                         for _,message in ipairs(data.messages) do
                             if self._generation~=generation then break end
                             onMessage(message)
@@ -13654,6 +13655,12 @@ function Library:CreateChatTransport(options)
             if self._generation==generation then call('/v1/typing','POST',{typing=active==true,hidden=hidden==true},true,5) end
         end)
     end
+    function adapter:Delete(id)
+        local generation=self._generation
+        if not session(generation) then return false end
+        local status,data=call('/v1/messages','DELETE',{id=tostring(id)},true,10)
+        return status==200 and data.ok==true
+    end
     function adapter:Send(text,clientId,hidden)
         local generation=self._generation
         if not session(generation) then
@@ -13688,6 +13695,9 @@ function Library:_createGlobalChat(window, category, options)
     local bindings = setmetatable({}, {__mode = "k"})
     local slowmode = math.clamp(tonumber(options.Slowmode) or 1, 0, 3600)
     local rows, order, lastSend = {}, 0, -math.huge
+    local blocked={}
+    local deletedIds,deletedOrder={},{}
+    local function senderKey(message) return tostring(message.SenderId or message.UserId) end
     local owner = self
     local function connect(signal, callback)
         local connection = signal:Connect(callback)
@@ -13736,13 +13746,14 @@ function Library:_createGlobalChat(window, category, options)
     typingLabel:SetAttribute("DendriteNoTranslate",true)
     local typingVersion=0
     function chat:SetTypingUsers(users)
+        self._typingUsers=users
         typingVersion=typingVersion+1
         local version=typingVersion
         local names={}
         local seen={}
         for _,user in ipairs(type(users)=="table" and users or {}) do
             if type(user)=="table" and user.SenderId~=self._viewerId then
-                local name=user.Hidden==true and "Hidden User" or short(user.DisplayName or user.Username,48)
+                local name=blocked[senderKey(user)] and "Blocked User" or user.Hidden==true and "Hidden User" or short(user.DisplayName or user.Username,48)
                 local id=user.SenderId or user.UserId
                 if name and id and not seen[id] then seen[id]=true;names[#names+1]=name end
             end
@@ -13794,6 +13805,9 @@ function Library:_createGlobalChat(window, category, options)
     end
     connect(settingsButton.MouseButton1Click,function() settingsMenu.Visible=not settingsMenu.Visible end)
     connect(hiddenButton.MouseButton1Click,function() chat:SetHiddenMode(not chat.HiddenMode) end)
+    connect(hiddenButton.MouseEnter,function() hiddenButton.BackgroundTransparency=0.1;bind(hiddenButton,"BackgroundColor3","Hover") end)
+    connect(hiddenButton.MouseLeave,function() hiddenButton.BackgroundTransparency=1;bind(hiddenButton,"BackgroundColor3","Panel") end)
+    corner(hiddenButton,5)
     connect(input.Focused,function() settingsMenu.Visible=false end)
     connect(page._frame:GetPropertyChangedSignal("Visible"),function() if not page._frame.Visible then settingsMenu.Visible=false end end)
     local send = element("TextButton", {Name = "SendMessage", AutoButtonColor = false, BackgroundTransparency = 1, Text = "", Position = UDim2.new(1,-40,0,4), Size = UDim2.fromOffset(32,32)}, composer, "Accent")
@@ -13850,7 +13864,7 @@ function Library:_createGlobalChat(window, category, options)
     local function measure(row)
         if not row.Frame.Parent then return end
         local width = math.max(60, history.AbsoluteSize.X - 88)
-        local bounds = TextService:GetTextSize(row.Message.Text, 13, Fonts.Regular, Vector2.new(width, 100000))
+        local bounds = TextService:GetTextSize(row.Body.Text, 13, Fonts.Regular, Vector2.new(width, 100000))
         local nameBounds = TextService:GetTextSize(row.Message.DisplayName,12,Fonts.Medium,Vector2.new(width,100000))
         local bubbleWidth = math.min(width+24,math.max(146,bounds.X+24,nameBounds.X+24))
         row.Frame.Size = UDim2.new(1,-4,0,math.max(row.Own and 72 or 76,bounds.Y+(row.Own and 54 or 56)))
@@ -13917,13 +13931,59 @@ function Library:_createGlobalChat(window, category, options)
         end
     end
     function chat:GetStatus() return self._status end
+    local function disposeRow(row)
+        for _,connection in ipairs(row.Connections or {}) do connection:Disconnect() end
+        row.Frame:Destroy()
+    end
+    local function refreshBlocked(row)
+        local hidden=not row.Own and blocked[senderKey(row.Message)]==true
+        row.Body.Text=hidden and not row.Revealed and "Blocked user message · Tap to reveal" or row.Message.Text
+        row.Sender.Text=hidden and "Blocked User" or row.Message.DisplayName
+        if row.Action then row.Action.Text=row.Own and "Delete message" or hidden and "Unblock user" or "Block user" end
+        measure(row)
+    end
+    function chat:SetBlocked(message,enabled)
+        blocked[senderKey(message)]=enabled==true or nil
+        for _,row in ipairs(rows) do row.Revealed=false;refreshBlocked(row) end
+        self:SetTypingUsers(self._typingUsers or {})
+    end
+    function chat:RemoveMessage(id)
+        id=tostring(id)
+        if not deletedIds[id] then
+            deletedIds[id]=true;deletedOrder[#deletedOrder+1]=id
+            if #deletedOrder>500 then deletedIds[table.remove(deletedOrder,1)]=nil end
+        end
+        for index,row in ipairs(rows) do
+            if row.Message.Id==id then
+                disposeRow(row);table.remove(rows,index);table.remove(self._messages,index);self._ids[id]=nil
+                return true
+            end
+        end
+        return false
+    end
+    function chat:DeleteMessage(id)
+        for _,row in ipairs(rows) do
+            if row.Message.Id==tostring(id) and row.Own then
+                if not self._transport then return self:RemoveMessage(id) end
+                if type(self._transport.Delete)~="function" then return false end
+                task.spawn(function()
+                    local ok,result=pcall(self._transport.Delete,self._transport,id)
+                    if self._destroyed then return end
+                    if ok and result then self:RemoveMessage(id) else hint.Text="Could not delete message · Try again" end
+                end)
+                return true
+            end
+        end
+        return false
+    end
     function chat:AddMessage(message)
         if self._destroyed or type(message) ~= "table" then return false end
+        if message.Deleted and message.Id then return self:RemoveMessage(message.Id) end
         if type(message.Text) ~= "string" then return false end
         local text = short(message.Text, maxLength)
         if not text or not text:find("%S") then return false end
         local id = message.Id and short(message.Id, 128)
-        if id and self._ids[id] then return false end
+        if id and (self._ids[id] or deletedIds[id]) then return false end
         local userId = tonumber(message.UserId)
         if not userId or (userId < 1 and not (message.Hidden==true and userId==0)) or userId ~= math.floor(userId) or userId == math.huge then return false end
         local username = short(message.Username or "Unknown", 32) or "Unknown"
@@ -13961,14 +14021,41 @@ function Library:_createGlobalChat(window, category, options)
         local body = label(bubble, text, UDim2.fromOffset(12,28), UDim2.new(1,-24,0,24), "Text", "Regular", 13)
         body.TextWrapped = true; body.TextYAlignment = Enum.TextYAlignment.Top
         body:SetAttribute("DendriteNoTranslate", true)
-        local row = {Frame=frame, Bubble=bubble, Body=body, Message=normalized, Own=isOwn}
+        local row = {Frame=frame, Bubble=bubble, Body=body, Sender=sender, Message=normalized, Own=isOwn,Connections={}}
+        local function rowConnect(signal,callback) row.Connections[#row.Connections+1]=signal:Connect(callback) end
+        local touch=element("TextButton",{Name="MessageTouchTarget",BackgroundTransparency=1,Text="",AutoButtonColor=false,Size=UDim2.new(1,0,1,0),ZIndex=4},bubble)
+        local more=element("TextButton",{Name="MessageOptions",Text="···",TextSize=16,AutoButtonColor=false,BackgroundTransparency=0.15,
+            Visible=false,Position=UDim2.new(1,-29,0,3),Size=UDim2.fromOffset(24,22),ZIndex=6},bubble,"Panel")
+        corner(more,5);bind(more,"TextColor3","SubText");bind(more,"Font","Medium",true)
+        local action=element("TextButton",{Name="MessageAction",Text=isOwn and "Delete message" or "Block user",TextSize=11,AutoButtonColor=false,
+            BackgroundTransparency=0.02,Visible=false,Position=UDim2.new(1,-132,0,27),Size=UDim2.fromOffset(126,28),ZIndex=8},bubble,"Panel")
+        corner(action,6);stroke(action);bind(action,"TextColor3","Text");bind(action,"Font","Medium",true)
+        row.Action=action
+        sender.Size=UDim2.new(1,-46,0,17)
+        rowConnect(frame.MouseEnter,function() more.Visible=true end)
+        rowConnect(frame.MouseLeave,function() if not action.Visible then more.Visible=false end end)
+        rowConnect(touch.MouseButton1Click,function()
+            more.Visible=true
+            if not row.Own and blocked[senderKey(normalized)] then row.Revealed=not row.Revealed;refreshBlocked(row) end
+        end)
+        rowConnect(more.MouseButton1Click,function()
+            local opening=not action.Visible
+            for _,other in ipairs(rows) do if other.Action then other.Action.Visible=false end end
+            action.Visible=opening
+        end)
+        rowConnect(action.MouseButton1Click,function()
+            action.Visible=false;more.Visible=false
+            if isOwn then chat:DeleteMessage(id) else chat:SetBlocked(normalized,not blocked[senderKey(normalized)]) end
+        end)
+        rowConnect(action.MouseEnter,function() bind(action,"BackgroundColor3","Hover") end)
+        rowConnect(action.MouseLeave,function() bind(action,"BackgroundColor3","Panel") end)
         rows[#rows+1] = row; self._messages[#self._messages+1] = normalized
         if id then self._ids[id] = true end
-        measure(row)
+        refreshBlocked(row)
         if #rows > limit then
             local old = table.remove(rows,1); local removed = table.remove(self._messages,1)
             if removed.Id then self._ids[removed.Id] = nil end
-            old.Frame:Destroy()
+            disposeRow(old)
         end
         body.TextTransparency = 1; T(body,0.16,{TextTransparency=0}):Play()
         if atBottom or isOwn then scrollRequested = true else unread.Visible = true end
@@ -13981,7 +14068,7 @@ function Library:_createGlobalChat(window, category, options)
         return copy
     end
     function chat:Clear()
-        for _, row in ipairs(rows) do row.Frame:Destroy() end
+        for _, row in ipairs(rows) do disposeRow(row) end
         rows = {}; self._messages = {}; self._ids = {}; unread.Visible = false
     end
     local function closeTransport(connection)
@@ -14089,6 +14176,7 @@ function Library:_createGlobalChat(window, category, options)
         connectionVersion=connectionVersion+1;stopLockAnimation()
         closeTransport(self._subscription)
         for _, connection in ipairs(self._connections) do connection:Disconnect() end
+        for _,row in ipairs(rows) do disposeRow(row) end
         self._connections={}; self._messages={}; self._ids={}; rows={}
         local index = table.find(owner._globalChats or {},self)
         if index then table.remove(owner._globalChats,index) end
