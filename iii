@@ -13489,6 +13489,7 @@ function Library:CreateChatTransport(options)
     assert(type(requester) == "function", "Global chat requires executor HTTP request support")
     local adapter = {ManagesStatus=true, LastError=nil, _generation=0}
     local token, expiresAt, authenticating = nil, 0, false
+    local lastTypingAt=-math.huge
     local publicClientId
     local function clientId()
         if publicClientId then return publicClientId end
@@ -13564,6 +13565,7 @@ function Library:CreateChatTransport(options)
         self._report=report
         report("Connecting")
         task.spawn(function()
+            local missed=0
             while self._generation==generation do
                 task.wait(5)
                 if self._generation~=generation then break end
@@ -13571,8 +13573,21 @@ function Library:CreateChatTransport(options)
                     local code,data=call('/healthz','GET',nil,false,5)
                     if self._generation~=generation then break end
                     if code~=200 or data.ok~=true then
-                        self.LastError="server_unreachable"
-                        report("Reconnecting")
+                        missed=missed+1
+                        if missed>=3 then self.LastError="server_unreachable"; report("Reconnecting") end
+                    else missed=0
+                    end
+                end
+            end
+        end)
+        task.spawn(function()
+            while self._generation==generation do
+                task.wait(2)
+                if self._generation~=generation then break end
+                if token and (type(options.IsVisible)~="function" or options.IsVisible()) then
+                    local code,data=call('/v1/typing','GET',nil,true,5)
+                    if self._generation==generation and type(options.OnTyping)=="function" then
+                        options.OnTyping(code==200 and type(data.users)=="table" and data.users or {})
                     end
                 end
             end
@@ -13590,6 +13605,7 @@ function Library:CreateChatTransport(options)
                 else
                     if self._generation~=generation then break end
                     if self._freshSession then self._freshSession=false; report("Connected") end
+                    local pollToken=token
                     local status,data=call('/v1/messages?after='..string.format('%.0f',cursor)..'&wait=20&limit='..tostring(math.clamp(math.floor(tonumber(options.InitialHistoryLimit) or 10),1,60)),'GET',nil,true)
                     if self._generation~=generation then break end
                     if status==200 and type(data.messages)=="table" and type(data.cursor)=="number" and data.cursor>=0 then
@@ -13603,11 +13619,11 @@ function Library:CreateChatTransport(options)
                         task.wait(0.25)
                     else
                         self.LastError=tostring(data.error or "connection_failed")
-                        if status==401 then token=nil; expiresAt=0 end
+                        if status==401 and token==pollToken then token=nil; expiresAt=0 end
                         failures=math.min(failures+1,5)
-                        local delay=status==401 and 0.5 or math.min(30,2^failures)+math.random()
+                        local delay=(status==401 or status==409) and 0.5 or math.min(30,2^failures)+math.random()
                         local reason=data.error=="shutdown" and "Server restarting" or status==401 and "Refreshing connection" or "Connection lost"
-                        report("Reconnecting",{RetryIn=math.ceil(delay),Reason=reason})
+                        if status~=429 and status~=409 then report("Reconnecting",{RetryIn=math.ceil(delay),Reason=reason}) end
                         task.wait(delay)
                     end
                 end
@@ -13618,6 +13634,15 @@ function Library:CreateChatTransport(options)
             token=nil; expiresAt=0
             self._report=nil
         end
+    end
+    function adapter:SetTyping(active)
+        if not token then return end
+        if active and os.clock()-lastTypingAt<2 then return end
+        lastTypingAt=os.clock()
+        local generation=self._generation
+        task.spawn(function()
+            if self._generation==generation then call('/v1/typing','POST',{typing=active==true},true,5) end
+        end)
     end
     function adapter:Send(text,clientId)
         local generation=self._generation
@@ -13688,11 +13713,41 @@ function Library:_createGlobalChat(window, category, options)
     local root = element("Frame", {Name = "DendriteGlobalChat", Size = UDim2.new(1,-8,1,-4), Position = UDim2.fromOffset(4,2), ClipsDescendants = true}, page._frame, "Bg")
     root:SetAttribute("DendriteNoBgImage", true)
     corner(root, 7); stroke(root)
-    local history = element("ScrollingFrame", {Name = "Messages", BackgroundTransparency = 1, Position = UDim2.fromOffset(8,8), Size = UDim2.new(1,-16,1,-82),
+    local history = element("ScrollingFrame", {Name = "Messages", BackgroundTransparency = 1, Position = UDim2.fromOffset(8,8), Size = UDim2.new(1,-16,1,-104),
         CanvasSize = UDim2.fromOffset(0,0), ScrollBarThickness = 2, ScrollBarImageTransparency = 0.25, ScrollingDirection = Enum.ScrollingDirection.Y}, root)
     bind(history, "ScrollBarImageColor3", "Scrollbar")
     local layout = Create("UIListLayout", {Padding = UDim.new(0,10), SortOrder = Enum.SortOrder.LayoutOrder, Parent = history})
     Create("UIPadding", {PaddingLeft = UDim.new(0,4), PaddingRight = UDim.new(0,4), PaddingTop = UDim.new(0,4), PaddingBottom = UDim.new(0,8), Parent = history})
+    local short
+    local typingLabel=label(root,"",UDim2.new(0,16,1,-94),UDim2.new(1,-32,0,18),"SubText","Regular",11)
+    typingLabel.Name="TypingIndicator"
+    typingLabel.Visible=false
+    typingLabel:SetAttribute("DendriteNoTranslate",true)
+    local typingVersion=0
+    function chat:SetTypingUsers(users)
+        typingVersion=typingVersion+1
+        local version=typingVersion
+        local names={}
+        local seen={}
+        for _,user in ipairs(type(users)=="table" and users or {}) do
+            if type(user)=="table" and user.SenderId~=self._viewerId then
+                local name=short(user.DisplayName or user.Username,48)
+                local id=user.SenderId or user.UserId
+                if name and id and not seen[id] then seen[id]=true;names[#names+1]=name end
+            end
+        end
+        local text=#names>2 and "Several people are typing" or #names==2 and (names[1].." and "..names[2].." are typing") or #names==1 and (names[1].." is typing") or nil
+        typingLabel.Visible=text~=nil
+        if not text then typingLabel.Text="";return end
+        local tick=0
+        local function animate()
+            if self._destroyed or typingVersion~=version then return end
+            tick=tick%3+1
+            typingLabel.Text=text..string.rep(".",tick)
+            task.delay(0.35,animate)
+        end
+        animate()
+    end
     local composer = element("Frame", {Name = "ChatComposer", AnchorPoint = Vector2.new(0,1), Position = UDim2.new(0,12,1,-12), Size = UDim2.new(1,-24,0,40)}, root, "Panel")
     corner(composer, 10)
     local composerStroke = stroke(composer)
@@ -13761,7 +13816,7 @@ function Library:_createGlobalChat(window, category, options)
         row.Bubble.Position = row.Own and UDim2.new(1,-bubbleWidth-44,0,1) or UDim2.fromOffset(44,1)
         row.Body.Size = UDim2.new(1,-24,0,bounds.Y+3)
     end
-    local function short(value, length)
+    short = function(value, length)
         local text = tostring(value or ""):gsub("[%z\1-\8\11\12\14-\31]", "")
         if not utf8.len(text) then return nil end
         local offset = utf8.offset(text, length + 1)
@@ -13783,6 +13838,7 @@ function Library:_createGlobalChat(window, category, options)
         local allowed = {Preview=true, Connecting=true, Connected=true, Offline=true, Reconnecting=true}
         value = allowed[value] and value or "Offline"
         self._status = value
+        if value~="Connected" and value~="Preview" then self:SetTypingUsers({}) end
         connectionVersion=connectionVersion+1
         local version=connectionVersion
         local ready=value=="Connected" or value=="Preview"
@@ -13998,6 +14054,9 @@ function Library:_createGlobalChat(window, category, options)
     connect(input:GetPropertyChangedSignal("Text"),function()
         local clean = short(input.Text,maxLength) or ""
         if input.Text ~= clean then input.Text=clean end
+        if chat._transport and type(chat._transport.SetTyping)=="function" and chat._status=="Connected" then
+            chat._transport:SetTyping(clean:find("%S")~=nil)
+        end
         counter.Text=tostring(utf8.len(clean) or 0).." / "..maxLength
         local ready=chat._status=="Connected" or chat._status=="Preview"
         counter.Visible=ready and (utf8.len(clean) or 0)>=math.ceil(maxLength*0.8)
@@ -14012,6 +14071,7 @@ function Library:_createGlobalChat(window, category, options)
     connect(input.FocusLost,function(enterPressed)
         bind(composerStroke,"Color","Stroke")
         if chat._status=="Connected" or chat._status=="Preview" then T(composerStroke,0.16,{Transparency=0.6}):Play() end
+        if chat._transport and type(chat._transport.SetTyping)=="function" then chat._transport:SetTyping(false) end
         if enterPressed then chat:Send() end
     end)
     connect(send.MouseButton1Click,function()
@@ -14049,6 +14109,7 @@ function Library:_createGlobalChat(window, category, options)
     if options.Transport then chat:SetTransport(options.Transport)
     elseif options.Endpoint then
         chat:SetTransport(self:CreateChatTransport({Endpoint=options.Endpoint,AccessKey=options.AccessKey,GetAccessKey=options.GetAccessKey,Request=options.Request,AllowLocalhost=options.AllowLocalhost,InitialHistoryLimit=options.InitialHistoryLimit,
+            OnTyping=function(users) if not chat._destroyed then chat:SetTypingUsers(users) end end,
             IsVisible=function()
                 if not page._frame.Visible or owner._unloaded then return false end
                 if category._container and not category._container.Visible then return false end
