@@ -411,6 +411,7 @@ Library.GlobalChatSettings = {
     InitialHistoryLimit = 10,
     MaxLength = 1000,
     SpamCount = 7,
+    NotifySound = true,
     SendTimeout = 15,
     Preview = false,
     AutoTab = true
@@ -13140,8 +13141,18 @@ function Library:_startSnow(window,root)
         local n=math.sin(value*127.1+311.7)*43758.5453
         return n-math.floor(n)
     end
+    local function makeFlake(layer)
+    local flake=Create("Frame",{Name="Snowflake",BackgroundTransparency=1,Active=false,Size=UDim2.fromOffset(8,8),ZIndex=0,Visible=false,Parent=layer})
+    flake:SetAttribute("DendriteNoThemeMap",true);flake:SetAttribute("DendriteNoBgImage",true)
+    for angle=0,120,60 do
+        local arm=Create("Frame",{BorderSizePixel=0,BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=0.16,AnchorPoint=Vector2.new(0.5,0.5),
+            Position=UDim2.new(0.5,0,0.5,0),Size=UDim2.new(1,0,0,1),Rotation=angle,ZIndex=0,Parent=flake})
+        arm:SetAttribute("DendriteNoBgImage",true)
+    end
+        return flake
+    end
     local function add(frame,amount,section)
-        if not frame or not frame.Parent or entries[frame] or count>=cap then return end
+        if not frame or not frame.Parent or entries[frame] then return end
         if frame==self._radarFrame or frame==self._mobileToggleFrame or frame==self._mobileToggleContainer or frame:FindFirstChildOfClass("UIListLayout") or frame:FindFirstChildOfClass("UIGridLayout") then return end
         if not visible(frame) then return end
         if not section and frame.AutomaticSize and frame.AutomaticSize~=Enum.AutomaticSize.None then return end
@@ -13152,16 +13163,9 @@ function Library:_startSnow(window,root)
         local size=frame.AbsoluteSize
         local wanted=math.min(amount,math.ceil(size.X*size.Y/22200*1.3)+1)
         for _=1,math.min(wanted,cap-count) do
-            local flake=Create("Frame",{Name="Snowflake",BackgroundTransparency=1,Active=false,Size=UDim2.fromOffset(8,8),ZIndex=0,Visible=false,Parent=layer})
-            flake:SetAttribute("DendriteNoThemeMap",true);flake:SetAttribute("DendriteNoBgImage",true)
-            for angle=0,120,60 do
-                local arm=Create("Frame",{BorderSizePixel=0,BackgroundColor3=Color3.new(1,1,1),BackgroundTransparency=0.16,AnchorPoint=Vector2.new(0.5,0.5),
-                    Position=UDim2.new(0.5,0,0.5,0),Size=UDim2.new(1,0,0,1),Rotation=angle,ZIndex=0,Parent=flake})
-                arm:SetAttribute("DendriteNoBgImage",true)
-            end
-            flakes[#flakes+1]=flake
+            flakes[#flakes+1]=makeFlake(layer)
         end
-        count=count+#flakes;entries[frame]={Layer=layer,Flakes=flakes}
+        count=count+#flakes;entries[frame]={Layer=layer,Flakes=flakes,Points={},Limit=amount}
     end
     local function refresh()
         sidebarSnow(settings.Enabled~=false)
@@ -13187,6 +13191,22 @@ function Library:_startSnow(window,root)
         add(self._watermarkFrame,5)
         for _,target in ipairs(window._mascotTargets or {}) do if target.Kind=="section" then add(target.Frame,12,true) end end
         for _,items in ipairs({self._activeNotifications or {},self._activeTopNotifications or {}}) do for _,entry in ipairs(items) do add(entry.frame,6) end end
+        local total=0
+        for frame,entry in pairs(entries) do
+            local size=frame.AbsoluteSize
+            entry.Desired=math.min(entry.Limit,math.ceil(size.X*size.Y/22200*1.3)+1)
+            total=total+entry.Desired
+        end
+        local remaining=cap
+        for _,entry in pairs(entries) do
+            entry.Target=math.min(remaining,math.max(1,math.floor(entry.Desired*math.min(1,cap/math.max(1,total)))))
+            remaining=remaining-entry.Target
+            while #entry.Flakes>entry.Target do table.remove(entry.Flakes):Destroy();count=count-1 end
+        end
+        for _,entry in pairs(entries) do
+            while #entry.Flakes<entry.Target do entry.Flakes[#entry.Flakes+1]=makeFlake(entry.Layer);count=count+1 end
+        end
+
     end
     local connection=SRV("RunService").RenderStepped:Connect(function(dt)
         if settings.Enabled==false then return end
@@ -13197,7 +13217,7 @@ function Library:_startSnow(window,root)
             entry.Layer.Visible=show
             if show then
                 local origin,size=entry.Layer.AbsolutePosition,entry.Layer.AbsoluteSize
-                local used=0
+                local candidates=0
                 for column=math.floor((origin.X-64)/148),math.ceil((origin.X+size.X+64)/148) do
                     local baseX=column*148+seed(column)*70+math.sin(elapsed*0.18)*18
                     local fall=elapsed*(38+seed(column+13)*22)+seed(column+29)*150
@@ -13205,15 +13225,22 @@ function Library:_startSnow(window,root)
                         local y=row*150+fall
                         local variation=seed(column*71+row)
                         local x=baseX+math.sin(elapsed*0.45+variation*6.28)*9+math.sin(elapsed*0.2+column)*5
-                        if x>=origin.X-10 and x<=origin.X+size.X and y>=origin.Y-10 and y<=origin.Y+size.Y and used<#entry.Flakes then
-                            used=used+1
-                            local flake=entry.Flakes[used]
-                            local diameter=3+math.floor(variation*3)
-                            flake.Visible=true;flake.Size=UDim2.fromOffset(diameter,diameter)
-                            flake.Rotation=variation*60+math.sin(elapsed*0.25+variation)*8
-                            flake.Position=UDim2.fromOffset(x-origin.X,y-origin.Y)
+                        if x>=origin.X-10 and x<=origin.X+size.X and y>=origin.Y-10 and y<=origin.Y+size.Y then
+                            candidates=candidates+1
+                            local point=entry.Points[candidates] or {}
+                            point.X=x-origin.X;point.Y=y-origin.Y;point.Variation=variation
+                            entry.Points[candidates]=point
                         end
                     end
+                end
+                local used=math.min(candidates,#entry.Flakes)
+                for index=1,used do
+                    local point=entry.Points[math.floor((index-0.5)*candidates/used)+1]
+                    local flake=entry.Flakes[index]
+                    local diameter=6+math.floor(point.Variation*2)
+                    flake.Visible=true;flake.Size=UDim2.fromOffset(diameter,diameter)
+                    flake.Rotation=point.Variation*60+math.sin(elapsed*0.25+point.Variation)*8
+                    flake.Position=UDim2.fromOffset(point.X,point.Y)
                 end
                 for index=used+1,#entry.Flakes do entry.Flakes[index].Visible=false end
             end
@@ -13971,9 +13998,10 @@ function Library:CreateChatTransport(options)
             end
         end)
         task.spawn(function()
+            local initial=true
             while self._generation==generation do
-                local visible=type(options.IsVisible)~="function" or options.IsVisible()
-                if not visible then task.wait(0.5)
+                local visible=type(options.IsVisible)~="function" or options.IsVisible() or type(options.PollWhenHidden)=="function" and options.PollWhenHidden()
+                if not visible then initial=true;task.wait(0.5)
                 elseif not session(generation) then
                     if self._generation~=generation then break end
                     failures=math.min(failures+1,5)
@@ -13984,7 +14012,7 @@ function Library:CreateChatTransport(options)
                     if self._generation~=generation then break end
                     if self._freshSession then self._freshSession=false; report("Connected") end
                     local pollToken=token
-                    local status,data=call('/v1/messages?after='..string.format('%.0f',cursor)..'&wait=20&limit='..tostring(math.clamp(math.floor(tonumber(options.InitialHistoryLimit) or 10),1,60)),'GET',nil,true)
+                    local status,data=call('/v1/messages?after='..string.format('%.0f',cursor)..'&wait='..(initial and '0' or '20')..'&limit='..tostring(math.clamp(math.floor(tonumber(options.InitialHistoryLimit) or 10),1,60)),'GET',nil,true)
                     if self._generation~=generation then break end
                     if status==200 and type(data.messages)=="table" and type(data.cursor)=="number" and data.cursor>=0 then
                         failures=0; self.LastError=nil
@@ -13992,9 +14020,9 @@ function Library:CreateChatTransport(options)
                         for _,id in ipairs(type(data.deleted)=="table" and data.deleted or {}) do onMessage({Id=id,Deleted=true}) end
                         for _,message in ipairs(data.messages) do
                             if self._generation~=generation then break end
-                            onMessage(message)
+                            onMessage(message,not initial)
                         end
-                        cursor=data.cursor
+                        cursor=data.cursor;initial=false
                         task.wait(0.25)
                     else
                         self.LastError=tostring(data.error or "connection_failed")
@@ -14071,6 +14099,18 @@ function Library:_createGlobalChat(window, category, options)
     local rows, order, lastSend = {}, 0, -math.huge
     local blocked={}
     local deletedIds,deletedOrder={},{}
+    local notificationIds,notificationOrder={},{}
+    chat.NotifySoundEnabled=options.NotifySound~=false
+    function chat:IsVisible()
+        if self._destroyed or not page._frame.Visible or category._container and not category._container.Visible then return false end
+        if Library._rootFrame and not Library._rootFrame.Visible then return false end
+        local node=page._frame
+        while node do
+            if node:IsA("GuiObject") and not node.Visible or node:IsA("ScreenGui") and node.Enabled==false then return false end
+            node=node.Parent
+        end
+        return true
+    end
     local function senderKey(message) return tostring(message.SenderId or message.UserId) end
     local owner = self
     local function connect(signal, callback)
@@ -14203,7 +14243,7 @@ function Library:_createGlobalChat(window, category, options)
         local dot=element("Frame",{BorderSizePixel=0,Position=UDim2.fromOffset(6+(i-1)*6,15),Size=UDim2.fromOffset(3,3)},settingsButton,"SubText")
         corner(dot,2)
     end
-    local settingsMenu=element("Frame",{Name="ChatSettingsMenu",Visible=false,Position=UDim2.new(0,12,1,-126),Size=UDim2.fromOffset(190,66),ZIndex=30},root,"Panel")
+    local settingsMenu=element("Frame",{Name="ChatSettingsMenu",Visible=false,Position=UDim2.new(0,12,1,-158),Size=UDim2.fromOffset(190,98),ZIndex=30},root,"Panel")
     corner(settingsMenu,9);stroke(settingsMenu)
     local settingsTitle=label(settingsMenu,"Chat settings",UDim2.fromOffset(12,7),UDim2.new(1,-24,0,16),"SubText","Medium",11)
     settingsTitle.ZIndex=31
@@ -14218,6 +14258,18 @@ function Library:_createGlobalChat(window, category, options)
         bind(hiddenState,"TextColor3",self.HiddenMode and "Accent" or "SubText")
         if self._transport and type(self._transport.SetTyping)=="function" then self._transport:SetTyping(false,self.HiddenMode) end
     end
+    local soundButton=element("TextButton",{Name="NotifySoundToggle",Text="",AutoButtonColor=false,BackgroundTransparency=1,Position=UDim2.fromOffset(6,61),Size=UDim2.new(1,-12,0,30),ZIndex=31},settingsMenu)
+    corner(soundButton,5)
+    local soundLabel=label(soundButton,"Notify Sound",UDim2.fromOffset(6,0),UDim2.new(1,-52,1,0),"Text","Medium",12);soundLabel.ZIndex=32
+    local soundState=label(soundButton,chat.NotifySoundEnabled and "On" or "Off",UDim2.new(1,-38,0,0),UDim2.fromOffset(32,30),"Accent","Medium",11);soundState.ZIndex=32;soundState.TextXAlignment=Enum.TextXAlignment.Center
+    function chat:SetNotifySound(enabled)
+        self.NotifySoundEnabled=enabled==true
+        soundState.Text=self.NotifySoundEnabled and "On" or "Off"
+        bind(soundState,"TextColor3",self.NotifySoundEnabled and "Accent" or "SubText")
+    end
+    connect(soundButton.MouseButton1Click,function() chat:SetNotifySound(not chat.NotifySoundEnabled) end)
+    connect(soundButton.MouseEnter,function() soundButton.BackgroundTransparency=0.1;bind(soundButton,"BackgroundColor3","Hover") end)
+    connect(soundButton.MouseLeave,function() soundButton.BackgroundTransparency=1;bind(soundButton,"BackgroundColor3","Panel") end)
     local settingsHovered=false
     local function styleSettingsButton()
         bind(settingsButton,"BackgroundColor3",settingsMenu.Visible and "Button" or "Hover")
@@ -14518,7 +14570,7 @@ function Library:_createGlobalChat(window, category, options)
         end
         return false
     end
-    function chat:AddMessage(message)
+    function chat:AddMessage(message,live)
         if self._destroyed or type(message) ~= "table" then return false end
         if message.Deleted and message.Id then return self:RemoveMessage(message.Id) end
         if type(message.Text) ~= "string" then return false end
@@ -14707,6 +14759,20 @@ function Library:_createGlobalChat(window, category, options)
             disposeRow(old)
         end
         body.TextTransparency = 1; T(body,0.16,{TextTransparency=0}):Play()
+        local alreadyNotified=id and notificationIds[id]
+        if id and not alreadyNotified then
+            notificationIds[id]=true;notificationOrder[#notificationOrder+1]=id
+            if #notificationOrder>512 then notificationIds[table.remove(notificationOrder,1)]=nil end
+        end
+        local reply=normalized.ReplyTo
+        local toMe=reply and not reply.Deleted and (reply.SenderId and self._viewerId and reply.SenderId==self._viewerId or not (reply.SenderId and self._viewerId) and reply.UserId==Players.LocalPlayer.UserId)
+        if live==true and id and not alreadyNotified and not isOwn and toMe and not blocked[senderKey(normalized)] and self.NotifySoundEnabled and not self:IsVisible() then
+            pcall(function()
+                local service=SRV("SoundService")
+                if not self._notifySound then self._notifySound=Create("Sound",{Name="DendriteReplyNotify",SoundId="rbxassetid://91271439961236",Volume=0.35,Looped=false,Parent=service}) end
+                service:PlayLocalSound(self._notifySound)
+            end)
+        end
         if atBottom or isOwn then scrollRequested = true else unread.Visible = true end
         task.defer(function() if not self._destroyed and scrollRequested then scrollBottom() end end)
         return true
@@ -14741,8 +14807,8 @@ function Library:_createGlobalChat(window, category, options)
         task.spawn(function()
             local ok, subscription = pcall(function()
                 if adapter.Connect then
-                    return adapter:Connect(function(message)
-                        if not self._destroyed and self._generation == generation then self:AddMessage(message) end
+                    return adapter:Connect(function(message,live)
+                        if not self._destroyed and self._generation == generation then self:AddMessage(message,live) end
                     end, function(state,profile,details)
                         if not self._destroyed and self._generation == generation then
                             if type(profile)=="table" and type(profile.SenderId)=="string" then self._viewerId=profile.SenderId end
@@ -14864,6 +14930,7 @@ function Library:_createGlobalChat(window, category, options)
     function chat:Destroy()
         if self._destroyed then return end
         self._destroyed=true; self._generation=self._generation+1
+        if self._notifySound then self._notifySound:Destroy();self._notifySound=nil end
         connectionVersion=connectionVersion+1;stopLockAnimation()
         closeTransport(self._subscription)
         for _, connection in ipairs(self._connections) do connection:Disconnect() end
@@ -14943,11 +15010,8 @@ function Library:_createGlobalChat(window, category, options)
     elseif options.Endpoint then
         chat:SetTransport(self:CreateChatTransport({Endpoint=options.Endpoint,AccessKey=options.AccessKey,GetAccessKey=options.GetAccessKey,Request=options.Request,AllowLocalhost=options.AllowLocalhost,InitialHistoryLimit=options.InitialHistoryLimit,
             OnTyping=function(users) if not chat._destroyed then chat:SetTypingUsers(users) end end,
-            IsVisible=function()
-                if not page._frame.Visible or owner._unloaded then return false end
-                if category._container and not category._container.Visible then return false end
-                return not owner._rootFrame or owner._rootFrame.Visible
-            end}))
+            PollWhenHidden=function() return not chat._destroyed and chat.NotifySoundEnabled end,
+            IsVisible=function() return chat:IsVisible() end}))
     else chat:SetStatus("Preview") end
     return chat
 end
