@@ -4649,20 +4649,30 @@ function Library:CreateLibrary(opts)
             iconImg = Create("ImageLabel", {BackgroundTransparency = 1, Size = UDim2.fromOffset(16,16), Position = UDim2.fromOffset(4, 11), Image = icon, ImageColor3 = Theme.SubText, ZIndex = z + 3, Parent = inner})
         end
         local lbl = Create("TextLabel", {BackgroundTransparency = 1, Size = UDim2.new(1, -10, 1, 0), Position = UDim2.fromOffset( (icon and 24) or 24, 0), Text = name, Font = Fonts.Medium, TextSize = 14, TextColor3 = Theme.SubText, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = z + 3, Parent = inner})
+        if Category._isGlobalChat then
+            lbl.Position=UDim2.fromOffset(2,0)
+            lbl.Size=UDim2.new(1,-4,1,0)
+            lbl.TextXAlignment=Enum.TextXAlignment.Center
+            lbl.TextYAlignment=Enum.TextYAlignment.Center
+            lbl.Font=Fonts.Medium
+            lbl.TextSize=16
+            lbl:SetAttribute("DendriteFontRole","Medium")
+        end
         
         do
             local ts = SRV("TextService")
             local function fitCategoryLabel()
-                local leftPad = (icon and 24) or 24
-                local avail = (inner.AbsoluteSize.X or 100) - leftPad - 10
+                local leftPad = Category._isGlobalChat and 4 or 24
+                local avail = (inner.AbsoluteSize.X or 100) - leftPad - (Category._isGlobalChat and 0 or 10)
                 if not avail or avail <= 0 then return end
-                local size = 14
-                while size >= 12 do
+                local size = Category._isGlobalChat and 16 or 14
+                local minimum=Category._isGlobalChat and 14 or 12
+                while size >= minimum do
                     local tb = ts:GetTextSize(name or "", size, Fonts.Medium, Vector2.new(1000, 38))
                     if tb.X <= avail then break end
                     size = size - 1
                 end
-                lbl.TextSize = size
+                lbl.TextSize = math.max(minimum,size)
             end
             task.defer(fitCategoryLabel)
             btn:GetPropertyChangedSignal("AbsoluteSize"):Connect(fitCategoryLabel)
@@ -13497,10 +13507,10 @@ function Library:CreateChatTransport(options)
         return publicClientId
     end
     local function now() return DateTime.now().UnixTimestampMillis end
-    local function call(path, method, data, authenticated)
+    local function call(path, method, data, authenticated, timeout)
         local headers = {["Content-Type"]="application/json"}
         if authenticated and token then headers.Authorization="Bearer "..token end
-        local requestData={Url=endpoint..path,Method=method,Headers=headers,Timeout=30}
+        local requestData={Url=endpoint..path,Method=method,Headers=headers,Timeout=timeout or 25}
         if data then requestData.Body=HttpService:JSONEncode(data) end
         local ok,response=pcall(requester,requestData)
         if not ok or type(response)~="table" then return 0,{error="network_unavailable"} end
@@ -13521,9 +13531,9 @@ function Library:CreateChatTransport(options)
             local accessKey=type(options.GetAccessKey)=="function" and options.GetAccessKey() or options.AccessKey
             local status,data
             if type(accessKey)=="string" and accessKey~="" then
-                status,data=call('/v1/auth','POST',{accessKey=accessKey},false)
+                status,data=call('/v1/auth','POST',{accessKey=accessKey},false,10)
             else
-                status,data=call('/v1/guest','POST',{userId=player.UserId,clientId=clientId()},false)
+                status,data=call('/v1/guest','POST',{userId=player.UserId,clientId=clientId()},false,10)
             end
             if status~=200 then error(data.error or "authentication_failed",0) end
             if not player or type(data.profile)~="table" or data.profile.UserId~=player.UserId then error("credential_account_mismatch",0) end
@@ -13531,6 +13541,7 @@ function Library:CreateChatTransport(options)
             if adapter._generation~=generation then return false end
             token,expiresAt=data.token,data.expiresAt
             adapter.Profile=data.profile
+            adapter._freshSession=true
             return true
         end)
         authenticating=false
@@ -13541,33 +13552,61 @@ function Library:CreateChatTransport(options)
         self._generation=self._generation+1
         local generation=self._generation
         local cursor,failures=0,0
-        onStatus("Connecting")
+        local reported
+        local function report(state,details)
+            if self._generation~=generation then return end
+            if state=="Reconnecting" then self._freshSession=false end
+            if reported==state and not details then return end
+            reported=state; onStatus(state,self.Profile,details)
+        end
+        self._report=report
+        report("Connecting")
+        task.spawn(function()
+            while self._generation==generation do
+                task.wait(5)
+                if self._generation~=generation then break end
+                if type(options.IsVisible)~="function" or options.IsVisible() then
+                    local code,data=call('/healthz','GET',nil,false,5)
+                    if self._generation~=generation then break end
+                    if code~=200 or data.ok~=true then
+                        self.LastError="server_unreachable"
+                        report("Reconnecting")
+                    end
+                end
+            end
+        end)
         task.spawn(function()
             while self._generation==generation do
                 local visible=type(options.IsVisible)~="function" or options.IsVisible()
                 if not visible then task.wait(0.5)
                 elseif not session(generation) then
                     if self._generation~=generation then break end
-                    onStatus("Offline"); failures=math.min(failures+1,5)
-                    task.wait(math.min(30,2^failures)+math.random())
+                    failures=math.min(failures+1,5)
+                    local delay=math.min(30,2^failures)+math.random()
+                    report("Reconnecting",{RetryIn=math.ceil(delay),Reason="Server unavailable"})
+                    task.wait(delay)
                 else
                     if self._generation~=generation then break end
-                    onStatus("Connected",self.Profile)
+                    if self._freshSession then self._freshSession=false; report("Connected") end
                     local status,data=call('/v1/messages?after='..string.format('%.0f',cursor)..'&wait=20','GET',nil,true)
                     if self._generation~=generation then break end
                     if status==200 and type(data.messages)=="table" and type(data.cursor)=="number" and data.cursor>=0 then
                         failures=0; self.LastError=nil
+                        report("Connected")
                         for _,message in ipairs(data.messages) do
                             if self._generation~=generation then break end
                             onMessage(message)
                         end
                         cursor=data.cursor
-                        if #data.messages==0 then task.wait(0.1) end
+                        task.wait(0.25)
                     else
                         self.LastError=tostring(data.error or "connection_failed")
                         if status==401 then token=nil; expiresAt=0 end
-                        onStatus("Offline"); failures=math.min(failures+1,5)
-                        task.wait(math.min(30,2^failures)+math.random())
+                        failures=math.min(failures+1,5)
+                        local delay=status==401 and 0.5 or math.min(30,2^failures)+math.random()
+                        local reason=data.error=="shutdown" and "Server restarting" or status==401 and "Refreshing connection" or "Connection lost"
+                        report("Reconnecting",{RetryIn=math.ceil(delay),Reason=reason})
+                        task.wait(delay)
                     end
                 end
             end
@@ -13575,15 +13614,20 @@ function Library:CreateChatTransport(options)
         return function()
             if self._generation==generation then self._generation=self._generation+1 end
             token=nil; expiresAt=0
+            self._report=nil
         end
     end
     function adapter:Send(text,clientId)
         local generation=self._generation
-        if not session(generation) then return false,self.LastError or "authentication_failed" end
-        local status,data=call('/v1/messages','POST',{text=text,clientId=clientId},true)
+        if not session(generation) then
+            if self._report then self._report("Reconnecting") end
+            return false,self.LastError or "authentication_failed"
+        end
+        local status,data=call('/v1/messages','POST',{text=text,clientId=clientId},true,12)
         if status~=200 or type(data.message)~="table" then
             if status==401 then token=nil; expiresAt=0 end
             self.LastError=tostring(data.error or "send_failed")
+            if (status==0 or status==401 or status>=500) and self._report then self._report("Reconnecting") end
             return false,self.LastError
         end
         return data.message
@@ -13687,6 +13731,15 @@ function Library:_createGlobalChat(window, category, options)
     local counter = label(composer, "", UDim2.new(1,-125,1,-13), UDim2.fromOffset(70,10), "SubText", "Regular", 9)
     counter.TextXAlignment = Enum.TextXAlignment.Right
     counter.Visible=false
+    local connectionLabel=label(composer,"Connecting...",UDim2.fromOffset(14,6),UDim2.new(1,-64,0,28),"SubText","Regular",12)
+    connectionLabel.Name="ConnectionState"
+    connectionLabel.TextTruncate=Enum.TextTruncate.AtEnd
+    connectionLabel.Visible=false
+    connectionLabel:SetAttribute("DendriteNoTranslate",true)
+    local connectionVersion,lockTween=0,nil
+    local function stopLockAnimation()
+        if lockTween then lockTween:Cancel();lockTween=nil end
+    end
     local unread = element("TextButton", {Visible = false, AutoButtonColor = false, Text = "New messages ↓", TextSize = 11, AnchorPoint = Vector2.new(0.5,1), Position = UDim2.new(0.5,0,1,-79), Size = UDim2.fromOffset(126,24)}, root, "Button")
     corner(unread, 12); stroke(unread); bind(unread, "TextColor3", "Accent"); bind(unread, "Font", "Medium", true)
     local scrollRequested = false
@@ -13722,13 +13775,45 @@ function Library:_createGlobalChat(window, category, options)
         end
         for _, row in ipairs(rows) do measure(row) end
     end
-    function chat:SetStatus(value)
+    function chat:SetStatus(value,details)
         if self._destroyed then return end
-        local allowed = {Preview=true, Connecting=true, Connected=true, Offline=true}
+        local allowed = {Preview=true, Connecting=true, Connected=true, Offline=true, Reconnecting=true}
         value = allowed[value] and value or "Offline"
         self._status = value
-        input.PlaceholderText = value == "Connecting" and "Connecting..." or value == "Offline" and "Chat is offline" or "Message..."
-        send.Active = value == "Connected" or value == "Preview"
+        connectionVersion=connectionVersion+1
+        local version=connectionVersion
+        local ready=value=="Connected" or value=="Preview"
+        input.TextEditable=ready;input.Active=ready
+        input.TextTransparency=ready and 0 or 1
+        input.PlaceholderText=ready and "Message..." or ""
+        connectionLabel.Visible=not ready
+        send.Active=ready;send.Selectable=ready
+        counter.Visible=ready and (utf8.len(input.Text) or 0)>=math.ceil(maxLength*0.8)
+        for _,part in ipairs(glyphParts) do part.BackgroundTransparency=ready and (input.Text:find("%S") and 0.12 or 0.5) or 0.82 end
+        if ready then
+            stopLockAnimation();composerStroke.Transparency=0.6;hint.Text=""
+        else
+            hovered=false
+            pcall(function() input:ReleaseFocus() end)
+            if not lockTween then
+                lockTween=TweenService:Create(composerStroke,TweenInfo.new(0.85,Enum.EasingStyle.Sine,Enum.EasingDirection.InOut,-1,true),{Transparency=0.85})
+                lockTween:Play()
+            end
+            local remaining=details and tonumber(details.RetryIn)
+            local reason=details and details.Reason or (value=="Connecting" and "Connecting to chat" or "Chat offline")
+            local tick=0
+            local function animate()
+                if self._destroyed or connectionVersion~=version then return end
+                tick=tick+1
+                local suffix=string.rep(".",(tick-1)%3+1)
+                if remaining and remaining>0 then
+                    connectionLabel.Text=reason.." · Retry in "..math.ceil(remaining).."s"
+                    remaining=remaining-1
+                else connectionLabel.Text=value=="Connecting" and "Connecting to chat"..suffix or reason.." · Reconnecting"..suffix end
+                task.delay(1,animate)
+            end
+            animate()
+        end
     end
     function chat:GetStatus() return self._status end
     function chat:AddMessage(message)
@@ -13809,10 +13894,10 @@ function Library:_createGlobalChat(window, category, options)
                 if adapter.Connect then
                     return adapter:Connect(function(message)
                         if not self._destroyed and self._generation == generation then self:AddMessage(message) end
-                    end, function(state,profile)
+                    end, function(state,profile,details)
                         if not self._destroyed and self._generation == generation then
                             if type(profile)=="table" and type(profile.SenderId)=="string" then self._viewerId=profile.SenderId end
-                            self:SetStatus(state)
+                            self:SetStatus(state,details)
                         end
                     end)
                 end
@@ -13864,6 +13949,7 @@ function Library:_createGlobalChat(window, category, options)
     function chat:Destroy()
         if self._destroyed then return end
         self._destroyed=true; self._generation=self._generation+1
+        connectionVersion=connectionVersion+1;stopLockAnimation()
         closeTransport(self._subscription)
         for _, connection in ipairs(self._connections) do connection:Disconnect() end
         self._connections={}; self._messages={}; self._ids={}; rows={}
@@ -13883,17 +13969,19 @@ function Library:_createGlobalChat(window, category, options)
         local clean = short(input.Text,maxLength) or ""
         if input.Text ~= clean then input.Text=clean end
         counter.Text=tostring(utf8.len(clean) or 0).." / "..maxLength
-        counter.Visible=(utf8.len(clean) or 0)>=math.ceil(maxLength*0.8)
-        local opacity=clean:find("%S") and 0.12 or 0.5
+        local ready=chat._status=="Connected" or chat._status=="Preview"
+        counter.Visible=ready and (utf8.len(clean) or 0)>=math.ceil(maxLength*0.8)
+        local opacity=ready and (clean:find("%S") and 0.12 or 0.5) or 0.82
         for _, part in ipairs(glyphParts) do T(part,0.12,{BackgroundTransparency=opacity}):Play() end
     end)
     connect(input.Focused,function()
+        if chat._status~="Connected" and chat._status~="Preview" then return end
         bind(composerStroke,"Color","Accent")
         T(composerStroke,0.16,{Transparency=0.25}):Play()
     end)
     connect(input.FocusLost,function(enterPressed)
         bind(composerStroke,"Color","Stroke")
-        T(composerStroke,0.16,{Transparency=0.6}):Play()
+        if chat._status=="Connected" or chat._status=="Preview" then T(composerStroke,0.16,{Transparency=0.6}):Play() end
         if enterPressed then chat:Send() end
     end)
     connect(send.MouseButton1Click,function()
@@ -13905,6 +13993,7 @@ function Library:_createGlobalChat(window, category, options)
         end)
     end)
     connect(send.MouseEnter,function()
+        if chat._status~="Connected" and chat._status~="Preview" then return end
         hovered=true
         T(send,0.12,{BackgroundTransparency=0.92}):Play()
         bind(sendStroke,"Color","Accent")
@@ -13918,7 +14007,8 @@ function Library:_createGlobalChat(window, category, options)
         bind(sendStroke,"Color","Stroke")
         T(sendStroke,0.14,{Transparency=0.8}):Play()
         T(glyphScale,0.16,{Scale=1}):Play()
-        for _, part in ipairs(glyphParts) do T(part,0.12,{BackgroundTransparency=input.Text:find("%S") and 0.12 or 0.5}):Play() end
+        local ready=chat._status=="Connected" or chat._status=="Preview"
+        for _, part in ipairs(glyphParts) do T(part,0.12,{BackgroundTransparency=ready and (input.Text:find("%S") and 0.12 or 0.5) or 0.82}):Play() end
     end)
     connect(unread.MouseButton1Click,scrollBottom)
     self._globalChats=self._globalChats or {}; self._globalChats[#self._globalChats+1]=chat
