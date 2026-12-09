@@ -14147,8 +14147,13 @@ function Library:_createAnnouncementOverlay(chat,bind,connect)
         bind(label,"TextColor3",role or "Text");bind(label,"Font","Medium",true);label:SetAttribute("DendriteNoTranslate",true);return label
     end
     local layer=node("Frame",{Name="GlobalAnnouncementOverlay",Visible=false,BackgroundTransparency=1,Size=UDim2.new(1,0,1,0),ZIndex=30000},self._rootGui or chat.Page._frame)
-    local shadow=node("Frame",{Name="AnnouncementShadow",BackgroundTransparency=1,AnchorPoint=Vector2.new(0.5,0),ZIndex=1},layer,"Bg");round(shadow,17)
-    local card=node("CanvasGroup",{Name="GlobalAnnouncement",GroupTransparency=1,BackgroundTransparency=0.03,AnchorPoint=Vector2.new(0.5,0),ZIndex=2},layer,function() return Theme.Panel:Lerp(Theme.Accent,0.025) end);round(card,14)
+    local shadow=node("Frame",{Name="AnnouncementShadow",BackgroundTransparency=1,AnchorPoint=Vector2.new(0.5,0),ZIndex=1},layer)
+    local shadows={}
+    for index,spread in ipairs({22,14,6}) do
+        local shade=node("Frame",{Name="AnnouncementShadow"..index,BackgroundTransparency=1,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.new(0.5,0,0.5,0),Size=UDim2.new(1,spread,1,spread),ZIndex=1},shadow,"Bg")
+        round(shade,14+spread/2);shadows[#shadows+1]={Node=shade,Opacity=({0.96,0.94,0.9})[index]}
+    end
+    local card=node("CanvasGroup",{Name="GlobalAnnouncement",GroupTransparency=1,BackgroundTransparency=0,AnchorPoint=Vector2.new(0.5,0),ZIndex=2},layer,"Panel");round(card,14)
     local border=Create("UIStroke",{Thickness=1,Transparency=0.58,Parent=card});bind(border,"Color","Accent")
     local scale=Create("UIScale",{Scale=1,Parent=card})
     local image=node("ImageLabel",{Name="AnnouncementDendra",BackgroundTransparency=1,Image="rbxassetid://86429033900670",ScaleType=Enum.ScaleType.Fit,AnchorPoint=Vector2.new(0.5,0),Position=UDim2.new(0.5,0,0,12),ZIndex=3},card)
@@ -14171,12 +14176,12 @@ function Library:_createAnnouncementOverlay(chat,bind,connect)
     function overlay:Relayout()
         if self._destroyed or not self.Message then return end
         local viewport=layer.AbsoluteSize;if viewport.X<100 or viewport.Y<100 then viewport=Vector2.new(800,600) end
-        local width=math.min(460,viewport.X-32);local portrait=viewport.Y<500 and 72 or 100
+        local width=math.min(460,viewport.X-32);local portrait=viewport.Y<500 and 112 or 144
         local top=math.clamp(viewport.Y*0.065,24,62);local bodyTop=portrait+48
         local bounds=TextService:GetTextSize(self.Message.Text,14,Fonts.Medium,Vector2.new(math.max(80,width-48),100000))
         local bodyHeight=math.max(22,math.min(bounds.Y+4,math.max(48,viewport.Y-top-bodyTop-(self.Message.Emoji and 90 or 50))))
         self.Height=bodyTop+bodyHeight+(self.Message.Emoji and 62 or 26);self.Top=top
-        card.Size=UDim2.fromOffset(width,self.Height);shadow.Size=UDim2.fromOffset(width+8,self.Height+8);shadow.Position=UDim2.new(0.5,0,0,top+7)
+        card.Size=UDim2.fromOffset(width,self.Height);shadow.Size=UDim2.fromOffset(width,self.Height);shadow.Position=UDim2.new(0.5,0,0,top+8)
         image.Size=UDim2.fromOffset(portrait,portrait);caption.Position=UDim2.fromOffset(16,portrait+19);caption.Size=UDim2.new(1,-32,0,14)
         scroll.Position=UDim2.fromOffset(24,bodyTop);scroll.Size=UDim2.new(1,-48,0,bodyHeight);scroll.CanvasSize=UDim2.fromOffset(0,bounds.Y+4);message.Size=UDim2.new(1,0,0,bounds.Y+4)
         reaction.Position=UDim2.new(0.5,0,0,bodyTop+bodyHeight+16);reaction.Visible=self.Message.Emoji~=nil and self.Message.Emoji~=""
@@ -14185,7 +14190,7 @@ function Library:_createAnnouncementOverlay(chat,bind,connect)
     function overlay:Hide()
         if self._destroyed or not self.Message then return end
         stop();self.Message=nil;self._serial=(self._serial or 0)+1;local serial=self._serial
-        animate(card,0.22,{Position=UDim2.new(0.5,0,0,(self.Top or 30)-18),GroupTransparency=1});animate(shadow,0.18,{BackgroundTransparency=1})
+        animate(card,0.2,{Position=UDim2.new(0.5,0,0,(self.Top or 30)-12),GroupTransparency=1});animate(scale,0.2,{Scale=0.97});for _,shade in ipairs(shadows) do animate(shade.Node,0.18,{BackgroundTransparency=1}) end
         self._timer=task.delay(0.23,function() if not self._destroyed and self._serial==serial then layer.Visible=false;self._timer=nil end end)
     end
     function overlay:Show(packet)
@@ -14198,8 +14203,11 @@ function Library:_createAnnouncementOverlay(chat,bind,connect)
         message.Text=packet.Text;emoji.Text=self.Message.Emoji or "";count.Text=tostring(math.clamp(math.floor(tonumber(packet.Count) or 0),0,1000000000));reactionBorder.Transparency=self.Reacted and 0.3 or 0.65
         bind(reaction,"BackgroundColor3",function() return Theme.Button:Lerp(Theme.Accent,self.Reacted and 0.16 or 0.025) end);self:Relayout()
         if fresh then
-            stop();self._serial=(self._serial or 0)+1;local serial=self._serial;layer.Visible=true;scroll.CanvasPosition=Vector2.new(0,0);card.Position=UDim2.new(0.5,0,0,-self.Height-24);card.GroupTransparency=1;card.Rotation=-1;scale.Scale=0.94;progress.Size=UDim2.new(1,-28,0,2)
-            animate(card,0.48,{Position=UDim2.new(0.5,0,0,self.Top),GroupTransparency=0,Rotation=0});animate(scale,0.4,{Scale=1});animate(shadow,0.35,{BackgroundTransparency=0.78});animate(progress,remaining,{Size=UDim2.new(0,0,0,2)})
+            stop();self._serial=(self._serial or 0)+1;local serial=self._serial;layer.Visible=true;scroll.CanvasPosition=Vector2.new(0,0);card.Position=UDim2.new(0.5,0,0,self.Top-38);card.GroupTransparency=1;scale.Scale=0.9;progress.Size=UDim2.new(1,-28,0,2)
+            animate(card,0.34,{Position=UDim2.new(0.5,0,0,self.Top),GroupTransparency=0});animate(scale,0.26,{Scale=1.015})
+            for _,shade in ipairs(shadows) do shade.Node.BackgroundTransparency=1;animate(shade.Node,0.38,{BackgroundTransparency=shade.Opacity}) end
+            task.delay(0.25,function() if not self._destroyed and self._serial==serial and self.Message then animate(scale,0.18,{Scale=1}) end end)
+            animate(progress,remaining,{Size=UDim2.new(0,0,0,2)})
             self._timer=task.delay(remaining,function() if not self._destroyed and self._serial==serial then self._timer=nil;self:Hide() end end)
         elseif oldCount~=count.Text then countScale.Scale=0.82;T(countScale,0.18,{Scale=1}):Play() end
     end
