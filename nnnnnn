@@ -3455,6 +3455,34 @@ end
 function Library:_getSnapshot() local d = {} for id, c in pairs(self._controls) do if c.Get then d[id] = c:Get() end end return d end
 
 
+function Library:_createActiveUsersFooter(window,body,sidebar,z)
+    sidebar.Size=UDim2.new(0,100,1,-52)
+    local outline=Create("Frame",{Name="SidebarOutline",BackgroundTransparency=1,BorderSizePixel=0,Size=UDim2.new(0,100,1,0),ZIndex=z+1,Parent=body},{Create("UICorner",{CornerRadius=UDim.new(0,4)})})
+    local border=sidebar:FindFirstChildOfClass("UIStroke");if border then border.Parent=outline end
+    local footer=Create("Frame",{Name="ActiveUsersFooter",BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.new(0,0,1,-52),Size=UDim2.fromOffset(100,52),ZIndex=z+2,Parent=body})
+    local divider=Create("Frame",{BackgroundColor3=Theme.Stroke,BackgroundTransparency=0.65,BorderSizePixel=0,Position=UDim2.fromOffset(12,2),Size=UDim2.new(1,-24,0,1),ZIndex=z+2,Parent=footer})
+    local row=Create("Frame",{Name="ActiveUsersValue",BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(8,10),Size=UDim2.new(1,-16,0,20),ZIndex=z+2,Parent=footer},{Create("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,HorizontalAlignment=Enum.HorizontalAlignment.Center,VerticalAlignment=Enum.VerticalAlignment.Center,SortOrder=Enum.SortOrder.LayoutOrder,Padding=UDim.new(0,6)})})
+    local dot=Create("Frame",{Name="ActiveUsersDot",BackgroundColor3=Theme.SubText,BorderSizePixel=0,Size=UDim2.fromOffset(6,6),LayoutOrder=1,ZIndex=z+3,Parent=row},{Create("UICorner",{CornerRadius=UDim.new(1,0)})})
+    local count=Create("TextLabel",{Name="ActiveUsersCount",BackgroundTransparency=1,Text="—",TextColor3=Theme.Text,Font=Fonts.Medium,TextSize=15,AutomaticSize=Enum.AutomaticSize.X,Size=UDim2.fromOffset(0,20),LayoutOrder=2,ZIndex=z+3,Parent=row})
+    local caption=Create("TextLabel",{Name="ActiveUsersCaption",BackgroundTransparency=1,Text="Active Users",TextColor3=Theme.SubText,Font=Fonts.Regular,TextSize=9,Position=UDim2.fromOffset(6,32),Size=UDim2.new(1,-12,0,12),ZIndex=z+3,Parent=footer})
+    count:SetAttribute("DendriteNoTranslate",true);caption:SetAttribute("DendriteNoTranslate",true)
+    local status={Online=false,Frame=footer}
+    function status:ApplyTheme()
+        if not footer.Parent then return end
+        divider.BackgroundColor3=Theme.Stroke;count.TextColor3=Theme.Text;count.Font=Fonts.Medium;caption.TextColor3=Theme.SubText;caption.Font=Fonts.Regular
+        dot.BackgroundColor3=self.Online and Color3.fromRGB(57,205,127) or Theme.SubText
+    end
+    function status:Set(value,online)
+        if not footer.Parent then return end
+        self.Online=online==true and type(value)=="number" and value>=0 and value==math.floor(value)
+        local display=self.Online and tostring(value) or "—"
+        if count.Text~=display then count.Text=display;count.TextTransparency=0.25;T(count,0.18,{TextTransparency=0}):Play() end
+        self:ApplyTheme()
+    end
+    window._activeUsersFooter=status
+    return status
+end
+
 function Library:CreateLibrary(opts)
 
     if self._singletonRoot and self._singletonRoot.Parent then
@@ -4519,6 +4547,7 @@ function Library:CreateLibrary(opts)
     end)
     local body = Create("Frame", {BackgroundTransparency = 1, Size = UDim2.new(1, -12, 1, -(46 + 12)), Position = UDim2.fromOffset(6, 46 + 6), ZIndex = z, Parent = root})
     local sidebar = Create("ScrollingFrame", {Name = "Sidebar", BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, Size = UDim2.new(0, 100, 1, 0), ScrollBarThickness = 0, ScrollBarImageColor3 = Color3.fromRGB(0,0,0), ScrollBarImageTransparency = 1, CanvasSize = UDim2.fromOffset(0,0), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y, ZIndex = z + 1, Parent = body}, {Create("UICorner", {CornerRadius = UDim.new(0, 4)}), Create("UIStroke", {Color = Theme.Stroke, Thickness = 1, Transparency = 0.3}), Create("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}), Create("UIPadding", {PaddingTop = UDim.new(0, 6), PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6)})})
+    self:_createActiveUsersFooter(Window,body,sidebar,z)
     local content = Create("Frame", {Name = "Content", BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, ClipsDescendants = true, Size = UDim2.new(1, -(100 + 6), 1, 0), Position = UDim2.new(0, 100 + 6, 0, 0), ZIndex = z, Parent = body}, {Create("UICorner", {CornerRadius = UDim.new(0, 4)}), Create("UIStroke", {Color = Theme.Stroke, Thickness = 1, Transparency = 0.3})})
     function Window:_syncChatSurface()
         local chat=Window._selectedCategory and Window._selectedCategory._isGlobalChat
@@ -13638,6 +13667,7 @@ function Library:ApplyTheme(themePatch, fontsPatch)
         end
     end
 
+    if self._activeWindow and self._activeWindow._activeUsersFooter then self._activeWindow._activeUsersFooter:ApplyTheme() end
     for _, chat in ipairs(self._globalChats or {}) do chat:_ApplyTheme() end
 	pcall(function() if self._applyBackgroundImage then self:_applyBackgroundImage() end end)
 
@@ -13933,6 +13963,7 @@ function Library:CreateChatTransport(options)
         local freshBadges=type(result.badgeVersion)~="number" or result.badgeVersion>=(adapter._badgeCursor or -1)
         if status==200 and freshBadges and type(result.badgeVersion)=="number" then adapter._badgeCursor=result.badgeVersion end
         if status==200 and freshBadges and type(result.updates)=="table" and type(options.OnBadgeUpdates)=="function" then pcall(options.OnBadgeUpdates,result.updates) end
+        if status==200 and type(result.activeUsers)=="number" and type(options.OnActiveUsers)=="function" then pcall(options.OnActiveUsers,result.activeUsers,true) end
         if status==200 and type(result.announcementVersion)=="number" and result.announcementVersion>=(adapter._announcementCursor or -1) then
             adapter._announcementCursor=result.announcementVersion
             if type(options.OnAnnouncement)=="function" then pcall(options.OnAnnouncement,result.announcement) end
@@ -14059,6 +14090,14 @@ function Library:CreateChatTransport(options)
                 end
             end
         end)
+        if type(options.OnActiveUsers)=="function" then task.spawn(function()
+            while self._generation==generation do
+                local code=0;local currentToken=token
+                if session(generation) and self._generation==generation then currentToken=token;code=call('/v1/stats','GET',nil,true,6) end
+                if code~=200 and self._generation==generation then pcall(options.OnActiveUsers,nil,false);if code==401 and token==currentToken then token=nil;expiresAt=0 end end
+                task.wait(5)
+            end
+        end) end
         if type(options.OnAnnouncement)=="function" then task.spawn(function()
             while self._generation==generation do
                 if session(generation) and self._generation==generation then
@@ -14081,6 +14120,7 @@ function Library:CreateChatTransport(options)
             if self._generation==generation then self._generation=self._generation+1 end
             token=nil; expiresAt=0
             if previousToken then task.spawn(function() pcall(requester,{Url=endpoint..'/v1/session',Method='DELETE',Headers={Authorization='Bearer '..previousToken},Timeout=5}) end) end
+            if type(options.OnActiveUsers)=="function" then pcall(options.OnActiveUsers,nil,false) end
             self._report=nil
         end
     end
@@ -15319,6 +15359,7 @@ function Library:_createGlobalChat(window, category, options)
     if options.Transport then chat:SetTransport(options.Transport)
     elseif options.Endpoint then
         chat:SetTransport(self:CreateChatTransport({Endpoint=options.Endpoint,AccessKey=options.AccessKey,GetAccessKey=options.GetAccessKey,Request=options.Request,AllowLocalhost=options.AllowLocalhost,InitialHistoryLimit=options.InitialHistoryLimit,
+            OnActiveUsers=function(value,online) if not chat._destroyed and window._activeUsersFooter then window._activeUsersFooter:Set(value,online) end end,
             OnAnnouncement=function(packet) if not chat._destroyed then chat:ShowAnnouncement(packet) end end,
             OnTimeout=function(seconds) if not chat._destroyed then chat._timeoutUntil=seconds>0 and os.clock()+seconds or nil end end,
             OnBadgeUpdates=function(updates) if not chat._destroyed then chat:ApplyBadgeUpdates(updates) end end,
