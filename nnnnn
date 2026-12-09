@@ -14170,7 +14170,7 @@ function Library:_createAnnouncementOverlay(chat,bind,connect)
         for _,entry in ipairs({{reaction,{BackgroundColor3=color}},{reactionBorder,{Transparency=opacity}},{count,{TextColor3=ink}}}) do local tween=T(entry[1],0.16,entry[2]);reactionTweens[#reactionTweens+1]=tween;tween:Play() end
     end
     local progress=node("Frame",{Name="AnnouncementLifetime",Position=UDim2.new(0,14,1,-3),Size=UDim2.new(1,-28,0,2),BackgroundTransparency=0.22,ZIndex=3},card,"Accent");round(progress,1)
-    local function animate(target,duration,properties) local tween=T(target,duration,properties);overlay._animations[#overlay._animations+1]=tween;tween:Play();return tween end
+    local function animate(target,duration,properties,easing,direction) local tween=TweenService:Create(target,TweenInfo.new(duration,easing or Enum.EasingStyle.Quad,direction or Enum.EasingDirection.Out),properties);overlay._animations[#overlay._animations+1]=tween;tween:Play();return tween end
     local function stop()
         for _,tween in ipairs(overlay._animations) do if tween.Cancel then tween:Cancel() end end;overlay._animations={}
         if overlay._timer and task.cancel then pcall(task.cancel,overlay._timer) end;overlay._timer=nil
@@ -14192,8 +14192,8 @@ function Library:_createAnnouncementOverlay(chat,bind,connect)
     function overlay:Hide()
         if self._destroyed or not self.Message then return end
         stop();self.Message=nil;self._pending=nil;self._busy=false;self._serial=(self._serial or 0)+1;local serial=self._serial
-        animate(card,0.2,{Position=UDim2.new(0.5,0,0,(self.Top or 30)-12),GroupTransparency=1});animate(scale,0.2,{Scale=0.97})
-        self._timer=task.delay(0.23,function() if not self._destroyed and self._serial==serial then layer.Visible=false;self._timer=nil end end)
+        animate(card,0.32,{Position=UDim2.new(0.5,0,0,(self.Top or 30)-10),GroupTransparency=1},Enum.EasingStyle.Sine,Enum.EasingDirection.InOut);animate(scale,0.32,{Scale=0.99},Enum.EasingStyle.Sine,Enum.EasingDirection.InOut)
+        self._timer=task.delay(0.34,function() if not self._destroyed and self._serial==serial then layer.Visible=false;self._timer=nil end end)
     end
     function overlay:Show(packet)
         if self._destroyed then return end
@@ -14209,10 +14209,11 @@ function Library:_createAnnouncementOverlay(chat,bind,connect)
         local visibleCount=self._confirmedCount+(self.Reacted and 1 or 0)-(self._confirmedReacted and 1 or 0)
         message.Text=packet.Text;emoji.Text=self.Message.Emoji or "";count.Text=tostring(math.max(0,visibleCount));styleReaction(fresh);self:Relayout()
         if fresh then
-            stop();self._serial=(self._serial or 0)+1;local serial=self._serial;layer.Visible=true;scroll.CanvasPosition=Vector2.new(0,0);card.Position=UDim2.new(0.5,0,0,self.Top-38);card.GroupTransparency=1;scale.Scale=0.9;progress.Size=UDim2.new(1,-28,0,2)
-            animate(card,0.34,{Position=UDim2.new(0.5,0,0,self.Top),GroupTransparency=0});animate(scale,0.26,{Scale=1.015})
-            task.delay(0.25,function() if not self._destroyed and self._serial==serial and self.Message then animate(scale,0.18,{Scale=1}) end end)
-            animate(progress,remaining,{Size=UDim2.new(0,0,0,2)})
+            stop();self._serial=(self._serial or 0)+1;local serial=self._serial;layer.Visible=true;scroll.CanvasPosition=Vector2.new(0,0);card.Position=UDim2.new(0.5,0,0,self.Top-20);card.GroupTransparency=1;scale.Scale=0.975;progress.Size=UDim2.new(1,-28,0,2)
+            animate(card,0.46,{Position=UDim2.new(0.5,0,0,self.Top)},Enum.EasingStyle.Quart)
+            animate(card,0.32,{GroupTransparency=0},Enum.EasingStyle.Sine)
+            animate(scale,0.46,{Scale=1},Enum.EasingStyle.Quart)
+            animate(progress,remaining,{Size=UDim2.new(0,0,0,2)},Enum.EasingStyle.Linear)
             self._timer=task.delay(remaining,function() if not self._destroyed and self._serial==serial then self._timer=nil;self:Hide() end end)
         end
     end
