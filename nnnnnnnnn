@@ -13209,8 +13209,9 @@ function Library:_startSnow(window,root)
         end
         return frame.Parent~=nil and frame.AbsoluteSize.X>0 and frame.AbsoluteSize.Y>0
     end
+    local weatherSeed=math.random()*8192
     local function seed(value)
-        local n=math.sin(value*127.1+311.7)*43758.5453
+        local n=math.sin((value+weatherSeed)*127.1+311.7)*43758.5453
         return n-math.floor(n)
     end
     local function makeFlake(layer)
@@ -13290,13 +13291,13 @@ function Library:_startSnow(window,root)
             if show then
                 local origin,size=entry.Layer.AbsolutePosition,entry.Layer.AbsoluteSize
                 local candidates=0
-                for column=math.floor((origin.X-64)/148),math.ceil((origin.X+size.X+64)/148) do
-                    local baseX=column*148+seed(column)*70+math.sin(elapsed*0.18)*18
+                local breeze=math.sin(elapsed*0.17)*18+math.sin(elapsed*0.07+weatherSeed)*10
+                for column=math.floor((origin.X-128)/148),math.ceil((origin.X+size.X+128)/148) do
                     local fall=elapsed*(38+seed(column+13)*22)+seed(column+29)*150
-                    for row=math.floor((origin.Y-fall-12)/150),math.ceil((origin.Y+size.Y-fall)/150) do
-                        local y=row*150+fall
-                        local variation=seed(column*71+row)
-                        local x=baseX+math.sin(elapsed*0.45+variation*6.28)*9+math.sin(elapsed*0.2+column)*5
+                    for row=math.floor((origin.Y-fall-72)/150),math.ceil((origin.Y+size.Y-fall+72)/150) do
+                        local variation=seed(column*71+row*23)
+                        local y=row*150+fall+(seed(column*97+row*43)-0.5)*88+math.sin(elapsed*0.2+variation*6.28)*6
+                        local x=column*148+74+(seed(column*53+row*89)-0.5)*112+breeze+math.sin(elapsed*0.32+variation*6.28)*14
                         if x>=origin.X-10 and x<=origin.X+size.X and y>=origin.Y-10 and y<=origin.Y+size.Y then
                             candidates=candidates+1
                             local point=entry.Points[candidates] or {}
