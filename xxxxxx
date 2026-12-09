@@ -14312,13 +14312,15 @@ function Library:_createGlobalChat(window, category, options)
     connect(soundButton.MouseEnter,function() soundButton.BackgroundTransparency=0.1;bind(soundButton,"BackgroundColor3","Hover") end)
     connect(soundButton.MouseLeave,function() soundButton.BackgroundTransparency=1;bind(soundButton,"BackgroundColor3","Panel") end)
     chat.AdminBadge=true
-    local adminBadge=element("TextButton",{Name="AdminBadgeToggle",Visible=false,Text="Admin Badge - On",TextSize=12,AutoButtonColor=false,BackgroundTransparency=1,Position=UDim2.fromOffset(6,93),Size=UDim2.new(1,-12,0,30),ZIndex=31},settingsMenu)
-    bind(adminBadge,"TextColor3","Text");bind(adminBadge,"Font","Medium",true);corner(adminBadge,5)
+    local adminBadge=element("TextButton",{Name="AdminBadgeToggle",Visible=false,Text="",TextSize=12,AutoButtonColor=false,BackgroundTransparency=1,Position=UDim2.fromOffset(6,93),Size=UDim2.new(1,-12,0,30),ZIndex=31},settingsMenu)
+    corner(adminBadge,5)
+    local badgeLabel=label(adminBadge,"Admin Badge",UDim2.fromOffset(6,0),UDim2.new(1,-52,1,0),"Text","Medium",12);badgeLabel.Name="AdminBadgeLabel";badgeLabel.ZIndex=32
+    local badgeState=label(adminBadge,"On",UDim2.new(1,-38,0,0),UDim2.fromOffset(32,30),"Accent","Medium",11);badgeState.Name="AdminBadgeState";badgeState.ZIndex=32;badgeState.TextXAlignment=Enum.TextXAlignment.Center
     function chat:SetAdmin(enabled)
         self.IsAdmin=enabled==true;adminBadge.Visible=self.IsAdmin
         settingsMenu.Size=UDim2.fromOffset(230,self.IsAdmin and 130 or 98);settingsMenu.Position=UDim2.new(0,12,1,self.IsAdmin and -190 or -158)
     end
-    connect(adminBadge.MouseButton1Click,function() chat.AdminBadge=not chat.AdminBadge;adminBadge.Text="Admin Badge - "..(chat.AdminBadge and "On" or "Off");if chat._transport then chat._transport.AdminBadge=chat.AdminBadge end end)
+    connect(adminBadge.MouseButton1Click,function() chat.AdminBadge=not chat.AdminBadge;badgeState.Text=chat.AdminBadge and "On" or "Off";bind(badgeState,"TextColor3",chat.AdminBadge and "Accent" or "SubText");if chat._transport then chat._transport.AdminBadge=chat.AdminBadge end end)
     connect(adminBadge.MouseEnter,function() adminBadge.BackgroundTransparency=0.1;bind(adminBadge,"BackgroundColor3","Hover") end)
     connect(adminBadge.MouseLeave,function() adminBadge.BackgroundTransparency=1 end)
     local profilePanel=element("Frame",{Name="AdminProfile",Visible=false,Active=true,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.new(0.5,0,0.5,0),Size=UDim2.new(1,-48,0,248),ZIndex=60},root,"Panel")
@@ -14467,6 +14469,11 @@ function Library:_createGlobalChat(window, category, options)
         local bubbleHeight=28+bodyHeight+(inline and 9 or 25)+quoted
         row.Frame.Size = UDim2.new(1,-4,0,bubbleHeight+2)
         row.Bubble.Size = UDim2.new(0,bubbleWidth,0,bubbleHeight)
+        if row.Badge then
+            local nameWidth=math.max(1,math.min(nameBounds.X,bubbleWidth-64))
+            row.Sender.Size=UDim2.fromOffset(nameWidth,17)
+            row.Badge.Position=UDim2.fromOffset(16+nameWidth,9)
+        end
         row.Bubble.Position = row.Own and UDim2.new(1,-bubbleWidth-44,0,1) or UDim2.fromOffset(44,1)
         row.Avatar.Position=row.Own and UDim2.new(1,-34,1,-38) or UDim2.new(0,2,1,-38)
         row.AvatarPlate.Position=row.Own and UDim2.new(1,-36,1,-40) or UDim2.new(0,0,1,-40)
@@ -14711,9 +14718,10 @@ function Library:_createGlobalChat(window, category, options)
             Image = normalized.Hidden and "rbxassetid://124074168388309" or "rbxthumb://type=AvatarHeadShot&id=" .. userId .. "&w=150&h=150", ScaleType = Enum.ScaleType.Fit}, frame)
         corner(avatar, 16)
         local sender = label(bubble, name, UDim2.fromOffset(12,8), UDim2.new(1,-24,0,17), "Accent", "Medium", 12)
+        local badge
         if normalized.Admin then
-            local badge=element("ImageLabel",{Name="AdminBadge",BackgroundTransparency=1,Position=UDim2.fromOffset(12,9),Size=UDim2.fromOffset(14,14),ZIndex=5},bubble)
-            Library:ApplyIcon(badge,"shield-user");bind(badge,"ImageColor3","Accent");sender.Position=UDim2.fromOffset(30,8)
+            badge=element("ImageLabel",{Name="AdminBadge",BackgroundTransparency=1,Position=UDim2.fromOffset(12,9),Size=UDim2.fromOffset(14,14),ZIndex=5},bubble)
+            Library:ApplyIcon(badge,"shield-user");bind(badge,"ImageColor3","Accent")
         end
         sender.TextTruncate = Enum.TextTruncate.AtEnd
         sender:SetAttribute("DendriteNoTranslate", true)
@@ -14724,7 +14732,7 @@ function Library:_createGlobalChat(window, category, options)
         local body = label(bubble, text, UDim2.fromOffset(12,28), UDim2.new(1,-24,0,24), "Text", "Regular", 13)
         body.TextWrapped = true; body.TextYAlignment = Enum.TextYAlignment.Top
         body:SetAttribute("DendriteNoTranslate", true)
-        local row = {Frame=frame, Bubble=bubble, Body=body, Sender=sender, Message=normalized, Own=isOwn,Avatar=avatar,AvatarPlate=avatarPlate,Clock=clock,Stroke=bubbleStroke,TailGlow=tailGlow,Connections={}}
+        local row = {Frame=frame, Bubble=bubble, Body=body, Sender=sender, Badge=badge, Message=normalized, Own=isOwn,Avatar=avatar,AvatarPlate=avatarPlate,Clock=clock,Stroke=bubbleStroke,TailGlow=tailGlow,Connections={}}
         if normalized.ReplyTo then
             row.Quote=element("Frame",{Name="ReplyQuote",ZIndex=5,Active=true,BackgroundTransparency=0.25,Size=UDim2.fromOffset(146,34),ClipsDescendants=true},bubble,function() return Theme.Panel:Lerp(Theme.Accent,0.065) end)
             corner(row.Quote,7)
@@ -14751,7 +14759,7 @@ function Library:_createGlobalChat(window, category, options)
         local function profileHover(active,avatarHover)
             if avatarHover then avatarHovered=active else nameHovered=active end
             local width=math.min(math.max(0,sender.AbsoluteSize.X),TextService:GetTextSize(sender.Text,12,Fonts.Medium,Vector2.new(1000,30)).X)
-            nameUnderline.Position=UDim2.fromOffset(width/2+(normalized.Admin and 18 or 0),18)
+            nameUnderline.Position=UDim2.fromOffset(width/2,18)
             T(nameUnderline,0.2,{Size=UDim2.fromOffset((nameHovered or avatarHovered) and width or 0,1)}):Play()
         end
         local function profileAllowed()
