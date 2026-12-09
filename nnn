@@ -14152,17 +14152,23 @@ function Library:_createAnnouncementOverlay(chat,bind,connect)
     local scale=Create("UIScale",{Scale=1,Parent=card})
     local image=node("ImageLabel",{Name="AnnouncementDendra",BackgroundTransparency=1,Image="rbxassetid://86429033900670",ScaleType=Enum.ScaleType.Fit,AnchorPoint=Vector2.new(0.5,0),Position=UDim2.new(0.5,0,0,12),ZIndex=3},card)
     local caption=text(card,"GLOBAL ANNOUNCEMENT",9,"SubText")
-    local messageHighlight=node("Frame",{Name="AnnouncementMessageHighlight",BackgroundTransparency=0.2,ZIndex=3},card,function() return Theme.Panel:Lerp(Theme.Accent,0.035) end);round(messageHighlight,9)
     local scroll=node("ScrollingFrame",{Name="AnnouncementTextViewport",BackgroundTransparency=1,ScrollBarThickness=2,CanvasSize=UDim2.new(0,0,0,0),ScrollingDirection=Enum.ScrollingDirection.Y,ClipsDescendants=true,ZIndex=4},card);bind(scroll,"ScrollBarImageColor3","Accent")
-    local message=text(scroll,"",15,"Text");message.Name="AnnouncementText";message.ZIndex=5;bind(message,"Font","Bold",true);message.TextWrapped=true;message.TextYAlignment=Enum.TextYAlignment.Top
-    local function reactionColor() return Theme.Button:Lerp(Theme.Accent,overlay.Reacted and 0.28 or overlay.Hovered and 0.08 or 0) end
+    local message=text(scroll,"",15,"Text");message.Name="AnnouncementText";message.ZIndex=5;bind(message,"Font","Regular",true);message.TextWrapped=true;message.TextYAlignment=Enum.TextYAlignment.Top
+    local function reactionColor() return Theme.Button:Lerp(Theme.Text,overlay.Reacted and 0.065 or overlay.Hovered and 0.035 or 0) end
     local reaction=node("TextButton",{Name="AnnouncementReaction",Text="",AutoButtonColor=false,AnchorPoint=Vector2.new(0.5,0),Size=UDim2.fromOffset(64,34),ZIndex=3},card,reactionColor);round(reaction,11)
-    local reactionBorder=Create("UIStroke",{Thickness=1,Transparency=0.6,Parent=reaction});bind(reactionBorder,"Color","Accent")
+    local reactionBorder=Create("UIStroke",{Thickness=1,Transparency=0.6,Parent=reaction});bind(reactionBorder,"Color","Stroke")
     local reactionScale=Create("UIScale",{Scale=1,Parent=reaction})
     local emoji=text(reaction,"",21,"Text");emoji.Name="AnnouncementEmoji";emoji.Position=UDim2.fromOffset(10,3);emoji.Size=UDim2.fromOffset(26,28)
     local countPlate=node("Frame",{Name="AnnouncementCountPlate",BackgroundTransparency=1,AnchorPoint=Vector2.new(1,0.5),Position=UDim2.new(1,-9,0.5,0),Size=UDim2.fromOffset(24,22),ZIndex=4},reaction)
     local count=text(countPlate,"0",11,"SubText");bind(count,"Font","Bold",true);count.Name="AnnouncementReactionCount";count.ZIndex=5;count.Size=UDim2.new(1,0,1,0)
-    local countScale=Create("UIScale",{Scale=1,Parent=countPlate})
+    bind(count,"TextColor3",function() return overlay.Reacted and Theme.Text or Theme.SubText end)
+    local reactionTweens={}
+    local function styleReaction(immediate)
+        for _,tween in ipairs(reactionTweens) do if tween.Cancel then tween:Cancel() end end;reactionTweens={}
+        local color=reactionColor();local opacity=overlay.Reacted and 0.22 or overlay.Hovered and 0.38 or 0.6;local ink=overlay.Reacted and Theme.Text or Theme.SubText
+        if immediate then reaction.BackgroundColor3=color;reactionBorder.Transparency=opacity;count.TextColor3=ink;return end
+        for _,entry in ipairs({{reaction,{BackgroundColor3=color}},{reactionBorder,{Transparency=opacity}},{count,{TextColor3=ink}}}) do local tween=T(entry[1],0.16,entry[2]);reactionTweens[#reactionTweens+1]=tween;tween:Play() end
+    end
     local progress=node("Frame",{Name="AnnouncementLifetime",Position=UDim2.new(0,14,1,-3),Size=UDim2.new(1,-28,0,2),BackgroundTransparency=0.22,ZIndex=3},card,"Accent");round(progress,1)
     local function animate(target,duration,properties) local tween=T(target,duration,properties);overlay._animations[#overlay._animations+1]=tween;tween:Play();return tween end
     local function stop()
@@ -14174,19 +14180,18 @@ function Library:_createAnnouncementOverlay(chat,bind,connect)
         local viewport=layer.AbsoluteSize;if viewport.X<100 or viewport.Y<100 then viewport=Vector2.new(800,600) end
         local width=math.min(460,viewport.X-32);local portrait=viewport.Y<500 and 112 or 144
         local top=math.clamp(viewport.Y*0.065,24,62);local bodyTop=portrait+56
-        local bounds=TextService:GetTextSize(self.Message.Text,15,Fonts.Bold,Vector2.new(math.max(80,width-48),100000))
+        local bounds=TextService:GetTextSize(self.Message.Text,15,Fonts.Regular,Vector2.new(math.max(80,width-48),100000))
         local bodyHeight=math.max(22,math.min(bounds.Y+4,math.max(48,viewport.Y-top-bodyTop-(self.Message.Emoji and 90 or 50))))
         self.Height=bodyTop+bodyHeight+(self.Message.Emoji and 68 or 30);self.Top=top
         card.Size=UDim2.fromOffset(width,self.Height)
         image.Size=UDim2.fromOffset(portrait,portrait);caption.Position=UDim2.fromOffset(16,portrait+19);caption.Size=UDim2.new(1,-32,0,14)
-        messageHighlight.Position=UDim2.fromOffset(16,bodyTop-10);messageHighlight.Size=UDim2.new(1,-32,0,bodyHeight+20)
         scroll.Position=UDim2.fromOffset(24,bodyTop);scroll.Size=UDim2.new(1,-48,0,bodyHeight);scroll.CanvasSize=UDim2.fromOffset(0,bounds.Y+4);message.Size=UDim2.new(1,0,0,bounds.Y+4)
         reaction.Position=UDim2.new(0.5,0,0,bodyTop+bodyHeight+22);reaction.Visible=self.Message.Emoji~=nil and self.Message.Emoji~=""
-        local number=math.clamp(TextService:GetTextSize(count.Text,11,Fonts.Bold,Vector2.new(200,20)).X,8,90);countPlate.Size=UDim2.fromOffset(number+6,22);reaction.Size=UDim2.fromOffset(54+number,34)
+        local number=math.clamp(TextService:GetTextSize(count.Text,11,Fonts.Bold,Vector2.new(200,20)).X,8,90);countPlate.Size=UDim2.fromOffset(number+6,22);reaction.Size=UDim2.fromOffset(math.max(84,54+number),34)
     end
     function overlay:Hide()
         if self._destroyed or not self.Message then return end
-        stop();self.Message=nil;self._serial=(self._serial or 0)+1;local serial=self._serial
+        stop();self.Message=nil;self._pending=nil;self._busy=false;self._serial=(self._serial or 0)+1;local serial=self._serial
         animate(card,0.2,{Position=UDim2.new(0.5,0,0,(self.Top or 30)-12),GroupTransparency=1});animate(scale,0.2,{Scale=0.97})
         self._timer=task.delay(0.23,function() if not self._destroyed and self._serial==serial then layer.Visible=false;self._timer=nil end end)
     end
@@ -14195,27 +14200,39 @@ function Library:_createAnnouncementOverlay(chat,bind,connect)
         if type(packet)~="table" then self:Hide();return end
         if type(packet.Text)~="string" or #packet.Text>4000 or not utf8.len(packet.Text) or not packet.Id or #tostring(packet.Id)>80 then return end
         local remaining=math.clamp(tonumber(packet.Remaining) or 0,0,86400);if remaining<=0 then self:Hide();return end
-        local fresh=not self.Message or self.Message.Id~=packet.Id;local oldCount=count.Text
-        self.Message={Id=tostring(packet.Id),Text=packet.Text,Emoji=type(packet.Emoji)=="string" and packet.Emoji or nil};self.Reacted=packet.Reacted==true
-        message.Text=packet.Text;emoji.Text=self.Message.Emoji or "";count.Text=tostring(math.clamp(math.floor(tonumber(packet.Count) or 0),0,1000000000));reactionBorder.Transparency=self.Reacted and 0.25 or 0.6;bind(reactionBorder,"Color",self.Reacted and "Accent" or "Stroke");bind(count,"TextColor3",self.Reacted and "Accent" or "SubText")
-        bind(reaction,"BackgroundColor3",reactionColor);self:Relayout()
+        local fresh=not self.Message or self.Message.Id~=packet.Id
+        if fresh then self._pending=nil;self._busy=false end
+        self.Message={Id=tostring(packet.Id),Text=packet.Text,Emoji=type(packet.Emoji)=="string" and packet.Emoji or nil}
+        self._confirmedCount=math.clamp(math.floor(tonumber(packet.Count) or 0),0,1000000000);self._confirmedReacted=packet.Reacted==true
+        self.Reacted=self._pending and self._pending.Enabled or self._confirmedReacted
+        if self._pending then self.Reacted=self._pending.Enabled end
+        local visibleCount=self._confirmedCount+(self.Reacted and 1 or 0)-(self._confirmedReacted and 1 or 0)
+        message.Text=packet.Text;emoji.Text=self.Message.Emoji or "";count.Text=tostring(math.max(0,visibleCount));styleReaction(fresh);self:Relayout()
         if fresh then
             stop();self._serial=(self._serial or 0)+1;local serial=self._serial;layer.Visible=true;scroll.CanvasPosition=Vector2.new(0,0);card.Position=UDim2.new(0.5,0,0,self.Top-38);card.GroupTransparency=1;scale.Scale=0.9;progress.Size=UDim2.new(1,-28,0,2)
             animate(card,0.34,{Position=UDim2.new(0.5,0,0,self.Top),GroupTransparency=0});animate(scale,0.26,{Scale=1.015})
             task.delay(0.25,function() if not self._destroyed and self._serial==serial and self.Message then animate(scale,0.18,{Scale=1}) end end)
             animate(progress,remaining,{Size=UDim2.new(0,0,0,2)})
             self._timer=task.delay(remaining,function() if not self._destroyed and self._serial==serial then self._timer=nil;self:Hide() end end)
-        elseif oldCount~=count.Text then countScale.Scale=0.82;T(countScale,0.18,{Scale=1}):Play() end
+        end
     end
-    connect(reaction.MouseEnter,function() overlay.Hovered=true;bind(reaction,"BackgroundColor3",reactionColor);T(reactionScale,0.12,{Scale=1.035}):Play() end)
-    connect(reaction.MouseLeave,function() overlay.Hovered=false;bind(reaction,"BackgroundColor3",reactionColor);T(reactionScale,0.12,{Scale=1}):Play() end)
+    connect(reaction.MouseEnter,function() overlay.Hovered=true;styleReaction(false) end)
+    connect(reaction.MouseLeave,function() overlay.Hovered=false;styleReaction(false);T(reactionScale,0.12,{Scale=1}):Play() end)
     connect(reaction.MouseButton1Click,function()
         if overlay._busy or not overlay.Message or not overlay.Message.Emoji or not chat._transport or not chat._transport.ReactAnnouncement then return end
-        local id=overlay.Message.Id;local enabled=not overlay.Reacted;overlay._busy=true;reactionScale.Scale=0.92;T(reactionScale,0.18,{Scale=1}):Play()
-        task.spawn(function() pcall(chat._transport.ReactAnnouncement,chat._transport,id,enabled);if not overlay._destroyed then overlay._busy=false end end)
+        local id=overlay.Message.Id;local pending={Id=id,Enabled=not overlay.Reacted};overlay._pending=pending;overlay._busy=true;overlay.Reacted=pending.Enabled
+        count.Text=tostring(math.max(0,(overlay._confirmedCount or 0)+(pending.Enabled and 1 or 0)-(overlay._confirmedReacted and 1 or 0)));styleReaction(false);overlay:Relayout()
+        T(reactionScale,0.08,{Scale=0.98}):Play()
+        task.delay(0.08,function() if not overlay._destroyed and overlay.Message and overlay.Message.Id==id then T(reactionScale,0.14,{Scale=1}):Play() end end)
+        task.spawn(function()
+            local ok,result=pcall(chat._transport.ReactAnnouncement,chat._transport,id,pending.Enabled)
+            if overlay._destroyed or overlay._pending~=pending then return end
+            overlay._pending=nil;overlay._busy=false
+            if not ok or not result then overlay.Reacted=overlay._confirmedReacted;count.Text=tostring(overlay._confirmedCount or 0);styleReaction(false);overlay:Relayout() end
+        end)
     end)
     connect(layer:GetPropertyChangedSignal("AbsoluteSize"),function() overlay:Relayout();if overlay.Message then card.Position=UDim2.new(0.5,0,0,overlay.Top) end end)
-    function overlay:Destroy() if self._destroyed then return end;self._destroyed=true;stop();layer:Destroy() end
+    function overlay:Destroy() if self._destroyed then return end;self._destroyed=true;stop();for _,tween in ipairs(reactionTweens) do if tween.Cancel then tween:Cancel() end end;layer:Destroy() end
     return overlay
 end
 
