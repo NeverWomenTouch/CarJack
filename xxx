@@ -13912,6 +13912,7 @@ function Library:CreateChatTransport(options)
     local function call(path, method, data, authenticated, timeout)
         local headers = {["Content-Type"]="application/json"}
         if authenticated and token then headers.Authorization="Bearer "..token end
+        local adminEpoch=adapter._adminEpoch or 0
         local requestData={Url=endpoint..path,Method=method,Headers=headers,Timeout=timeout or 25}
         if data then requestData.Body=HttpService:JSONEncode(data) end
         local ok,response=pcall(requester,requestData)
@@ -13919,6 +13920,16 @@ function Library:CreateChatTransport(options)
         local status=tonumber(response.StatusCode or response.Status) or 0
         local decoded,result=pcall(function() return HttpService:JSONDecode(response.Body or response.body or "") end)
         if not decoded or type(result)~="table" then return status,{error="invalid_response"} end
+        if status==200 and type(result.settings)=="table" then
+            local revision=result.settings.Revision
+            if type(revision)=="number" and (not adapter._revision or revision>=adapter._revision) then
+                if adapter._revision and revision>adapter._revision then adapter._resetCursor=true end
+                adapter._revision=revision
+                if type(options.OnSettings)=="function" then pcall(options.OnSettings,result.settings) end
+            end
+        end
+        if status==200 and type(result.timeoutRemaining)=="number" and type(options.OnTimeout)=="function" then pcall(options.OnTimeout,result.timeoutRemaining) end
+        if status==200 and adminEpoch==(adapter._adminEpoch or 0) and type(result.admin)=="boolean" and type(options.OnAdmin)=="function" then pcall(options.OnAdmin,result.admin) end
         return status,result
     end
     local function session(generation)
@@ -13942,6 +13953,11 @@ function Library:CreateChatTransport(options)
             if type(data.token)~="string" or not data.token:match("^[%w_-]+$") or #data.token~=43 or type(data.expiresAt)~="number" then error("invalid_session",0) end
             if adapter._generation~=generation then return false end
             token,expiresAt=data.token,data.expiresAt
+            if adapter._adminKey then
+                adapter._adminEpoch=(adapter._adminEpoch or 0)+1
+                local auth=call("/v1/admin/auth","POST",{key=adapter._adminKey},true,8)
+                if auth==403 then adapter._adminKey=nil;if type(options.OnAdmin)=="function" then pcall(options.OnAdmin,false) end end
+            end
             adapter.Profile=data.profile
             adapter._freshSession=true
             return true
@@ -14014,7 +14030,9 @@ function Library:CreateChatTransport(options)
                     local pollToken=token
                     local status,data=call('/v1/messages?after='..string.format('%.0f',cursor)..'&wait='..(initial and '0' or '20')..'&limit='..tostring(math.clamp(math.floor(tonumber(options.InitialHistoryLimit) or 10),1,60)),'GET',nil,true)
                     if self._generation~=generation then break end
-                    if status==200 and type(data.messages)=="table" and type(data.cursor)=="number" and data.cursor>=0 then
+                    if self._resetCursor then
+                        cursor=0;initial=true;self._resetCursor=false;task.wait(0.05)
+                    elseif status==200 and type(data.messages)=="table" and type(data.cursor)=="number" and data.cursor>=0 then
                         failures=0; self.LastError=nil
                         report("Connected")
                         for _,id in ipairs(type(data.deleted)=="table" and data.deleted or {}) do onMessage({Id=id,Deleted=true}) end
@@ -14036,9 +14054,18 @@ function Library:CreateChatTransport(options)
                 end
             end
         end)
+        task.spawn(function()
+            while self._generation==generation do
+                if session(generation) and self._generation==generation then call('/v1/presence','POST',{placeId=game and game.PlaceId and game.PlaceId>0 and game.PlaceId or nil,universeId=game and game.GameId and game.GameId>0 and game.GameId or nil},true,5) end
+                task.wait(20)
+            end
+        end)
         return function()
+            if self._generation~=generation then return end
+            local previousToken=token
             if self._generation==generation then self._generation=self._generation+1 end
             token=nil; expiresAt=0
+            if previousToken then task.spawn(function() pcall(requester,{Url=endpoint..'/v1/session',Method='DELETE',Headers={Authorization='Bearer '..previousToken},Timeout=5}) end) end
             self._report=nil
         end
     end
@@ -14052,6 +14079,14 @@ function Library:CreateChatTransport(options)
         task.spawn(function()
             if self._generation==generation then call('/v1/typing','POST',{typing=active==true,hidden=hidden==true},true,5) end
         end)
+    end
+    function adapter:Admin(action,data)
+        if not session(self._generation) then return false,"reconnecting" end
+        if action=="auth" then self._adminEpoch=(self._adminEpoch or 0)+1 end
+        local status,result=call("/v1/admin/"..action,"POST",data,true,10)
+        if action=="auth" and status==200 then self._adminKey=data.key end
+        if status==403 and action~="auth" then self._adminKey=nil;if type(options.OnAdmin)=="function" then pcall(options.OnAdmin,false) end end
+        return status==200 and result or false,result.error
     end
     function adapter:Delete(id)
         local generation=self._generation
@@ -14069,7 +14104,7 @@ function Library:CreateChatTransport(options)
             if self._report then self._report("Reconnecting") end
             return false,self.LastError or "authentication_failed"
         end
-        local status,data=call('/v1/messages','POST',{text=text,clientId=clientId,hidden=hidden==true,replyId=replyId},true,12)
+        local status,data=call('/v1/messages','POST',{text=text,clientId=clientId,hidden=hidden==true,replyId=replyId,adminBadge=self.AdminBadge~=false,placeId=game and game.PlaceId and game.PlaceId>0 and game.PlaceId or nil,universeId=game and game.GameId and game.GameId>0 and game.GameId or nil},true,12)
         if status~=200 or type(data.message)~="table" then
             if status==401 then token=nil; expiresAt=0 end
             self.LastError=tostring(data.error or "send_failed")
@@ -14243,7 +14278,7 @@ function Library:_createGlobalChat(window, category, options)
         local dot=element("Frame",{BorderSizePixel=0,Position=UDim2.fromOffset(6+(i-1)*6,15),Size=UDim2.fromOffset(3,3)},settingsButton,"SubText")
         corner(dot,2)
     end
-    local settingsMenu=element("Frame",{Name="ChatSettingsMenu",Visible=false,Position=UDim2.new(0,12,1,-158),Size=UDim2.fromOffset(190,98),ZIndex=30},root,"Panel")
+    local settingsMenu=element("Frame",{Name="ChatSettingsMenu",Visible=false,Position=UDim2.new(0,12,1,-256),Size=UDim2.fromOffset(230,196),ZIndex=30},root,"Panel")
     corner(settingsMenu,9);stroke(settingsMenu)
     local settingsTitle=label(settingsMenu,"Chat settings",UDim2.fromOffset(12,7),UDim2.new(1,-24,0,16),"SubText","Medium",11)
     settingsTitle.ZIndex=31
@@ -14253,10 +14288,24 @@ function Library:_createGlobalChat(window, category, options)
     local hiddenState=label(hiddenButton,"Off",UDim2.new(1,-38,0,0),UDim2.fromOffset(32,30),"SubText","Medium",11);hiddenState.ZIndex=32
     hiddenState.TextXAlignment=Enum.TextXAlignment.Center
     function chat:SetHiddenMode(enabled)
+        if enabled and self._serverHiddenMode==false then
+            enabled=false
+            if self._showHint then self._showHint("Hidden Mode is currently disabled") end
+        end
         self.HiddenMode=enabled==true
         hiddenState.Text=self.HiddenMode and "On" or "Off"
         bind(hiddenState,"TextColor3",self.HiddenMode and "Accent" or "SubText")
         if self._transport and type(self._transport.SetTyping)=="function" then self._transport:SetTyping(false,self.HiddenMode) end
+    end
+    function chat:SetServerSettings(value)
+        if type(value)~="table" or type(value.Version)~="number" or type(value.Revision)~="number" or type(value.Slowmode)~="number" or type(value.HiddenMode)~="boolean" then return end
+        if self._serverVersion and value.Version<self._serverVersion then return end
+        self._serverVersion=value.Version
+        if self._chatRevision and value.Revision>self._chatRevision then self:Clear();self:SetReply(nil) end
+        self._chatRevision=value.Revision
+        slowmode=math.clamp(value.Slowmode,0,3600)
+        self._serverHiddenMode=value.HiddenMode
+        if not value.HiddenMode and self.HiddenMode then self:SetHiddenMode(false) end
     end
     local soundButton=element("TextButton",{Name="NotifySoundToggle",Text="",AutoButtonColor=false,BackgroundTransparency=1,Position=UDim2.fromOffset(6,61),Size=UDim2.new(1,-12,0,30),ZIndex=31},settingsMenu)
     corner(soundButton,5)
@@ -14270,6 +14319,54 @@ function Library:_createGlobalChat(window, category, options)
     connect(soundButton.MouseButton1Click,function() chat:SetNotifySound(not chat.NotifySoundEnabled) end)
     connect(soundButton.MouseEnter,function() soundButton.BackgroundTransparency=0.1;bind(soundButton,"BackgroundColor3","Hover") end)
     connect(soundButton.MouseLeave,function() soundButton.BackgroundTransparency=1;bind(soundButton,"BackgroundColor3","Panel") end)
+    local privacyNote=label(settingsMenu,"Hidden in chat; staff logs retain identity.",UDim2.fromOffset(12,174),UDim2.new(1,-24,0,14),"SubText","Regular",9)
+    privacyNote.ZIndex=32;privacyNote:SetAttribute("DendriteNoTranslate",true)
+    chat.AdminBadge=true
+    local adminBadge=element("TextButton",{Name="AdminBadgeToggle",Visible=false,Text="Admin Badge - On",TextSize=12,AutoButtonColor=false,BackgroundTransparency=1,Position=UDim2.fromOffset(6,93),Size=UDim2.new(1,-12,0,30),ZIndex=31},settingsMenu)
+    bind(adminBadge,"TextColor3","Text");bind(adminBadge,"Font","Medium",true);corner(adminBadge,5)
+    local adminKey=element("TextBox",{Name="AdminKey",PlaceholderText="Private admin key",Text="",TextSize=11,ClearTextOnFocus=false,BackgroundTransparency=0.3,Position=UDim2.fromOffset(12,133),Size=UDim2.new(1,-24,0,28),ZIndex=31},settingsMenu,"Button")
+    corner(adminKey,5);bind(adminKey,"TextColor3","Text");bind(adminKey,"PlaceholderColor3","SubText");bind(adminKey,"Font","Regular",true)
+    function chat:SetAdmin(enabled)
+        self.IsAdmin=enabled==true;adminBadge.Visible=self.IsAdmin;adminKey.PlaceholderText=self.IsAdmin and "Admin unlocked - Replace key" or "Private admin key"
+    end
+    connect(adminBadge.MouseButton1Click,function() chat.AdminBadge=not chat.AdminBadge;adminBadge.Text="Admin Badge - "..(chat.AdminBadge and "On" or "Off");if chat._transport then chat._transport.AdminBadge=chat.AdminBadge end end)
+    connect(adminBadge.MouseEnter,function() adminBadge.BackgroundTransparency=0.1;bind(adminBadge,"BackgroundColor3","Hover") end)
+    connect(adminBadge.MouseLeave,function() adminBadge.BackgroundTransparency=1 end)
+    connect(adminKey.FocusLost,function()
+        local key=adminKey.Text;adminKey.Text=""
+        if key=="" or not chat._transport or not chat._transport.Admin then return end
+        task.spawn(function() local ok,result=pcall(chat._transport.Admin,chat._transport,"auth",{key=key});if not chat._destroyed then chat:SetAdmin(ok and result~=false);transientHint(chat.IsAdmin and "Admin access unlocked" or "Invalid admin key") end end)
+    end)
+    local profilePanel=element("Frame",{Name="AdminProfile",Visible=false,Active=true,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.new(0.5,0,0.5,0),Size=UDim2.new(1,-48,0,248),ZIndex=60},root,"Panel")
+    corner(profilePanel,12);stroke(profilePanel)
+    element("UISizeConstraint",{MaxSize=Vector2.new(360,248)},profilePanel)
+    local profileAvatar=element("ImageLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(16,16),Size=UDim2.fromOffset(52,52),ZIndex=61},profilePanel);corner(profileAvatar,26)
+    local profileName=label(profilePanel,"User profile",UDim2.fromOffset(80,16),UDim2.new(1,-120,0,22),"Accent","Medium",14);profileName.ZIndex=61
+    local profileDetails=label(profilePanel,"",UDim2.fromOffset(80,42),UDim2.new(1,-96,0,68),"SubText","Regular",11);profileDetails.ZIndex=61;profileDetails.TextWrapped=true;profileDetails.TextYAlignment=Enum.TextYAlignment.Top
+    local profileClose=element("TextButton",{Text="×",TextSize=20,BackgroundTransparency=1,Position=UDim2.new(1,-34,0,8),Size=UDim2.fromOffset(26,26),ZIndex=62},profilePanel);bind(profileClose,"TextColor3","SubText")
+    local durationInput=element("TextBox",{Text="",PlaceholderText="Duration - 1s / 1m / 1h / 1d",TextSize=12,ClearTextOnFocus=false,Position=UDim2.fromOffset(16,130),Size=UDim2.new(1,-32,0,32),ZIndex=61},profilePanel,"Button");corner(durationInput,6);bind(durationInput,"TextColor3","Text");bind(durationInput,"PlaceholderColor3","SubText");bind(durationInput,"Font","Regular",true)
+    local timeoutButton=element("TextButton",{Text="Timeout user",TextSize=12,AutoButtonColor=false,Position=UDim2.fromOffset(16,174),Size=UDim2.new(1,-32,0,32),ZIndex=61},profilePanel,"Button");corner(timeoutButton,6);bind(timeoutButton,"TextColor3","Accent");bind(timeoutButton,"Font","Medium",true)
+    local profileStatus=label(profilePanel,"",UDim2.fromOffset(16,216),UDim2.new(1,-32,0,18),"SubText","Regular",10);profileStatus.ZIndex=61
+    connect(profileClose.MouseButton1Click,function() profilePanel.Visible=false end)
+    connect(timeoutButton.MouseEnter,function() bind(timeoutButton,"BackgroundColor3","Hover") end)
+    connect(timeoutButton.MouseLeave,function() bind(timeoutButton,"BackgroundColor3","Button") end)
+    function chat:OpenProfile(id)
+        if not self.IsAdmin or not self._transport or not self._transport.Admin then return end
+        self._profileRequest=(self._profileRequest or 0)+1;local request=self._profileRequest;self._profileMessage=id
+        profilePanel.Visible=true;profileName.Text="Loading...";profileDetails.Text="";profileStatus.Text="";profileAvatar.Image="";durationInput.Text=""
+        task.spawn(function()
+            local ok,result=pcall(self._transport.Admin,self._transport,"profile",{id=tostring(id)})
+            if self._destroyed or self._profileRequest~=request then return end
+            if not ok or not result or type(result.profile)~="table" then profileName.Text="Profile unavailable";return end
+            local user=result.profile;profileName.Text=tostring(user.DisplayName or user.Username);profileAvatar.Image="rbxthumb://type=AvatarHeadShot&id="..tostring(user.UserId).."&w=150&h=150"
+            profileDetails.Text="@"..tostring(user.Username).." - "..tostring(user.UserId).."\nGame - "..(user.Game and tostring(user.Game.Name or user.Game.PlaceId or "Unknown") or "Not available").." (reported)"
+        end)
+    end
+    connect(timeoutButton.MouseButton1Click,function()
+        local value=durationInput.Text:match("^%s*(.-)%s*$");if not value:match("^[1-9]%d*[smhd]$") then profileStatus.Text="Use a number and s, m, h or d";return end
+        local id=chat._profileMessage;profileStatus.Text="Applying timeout..."
+        task.spawn(function() local ok,result=pcall(chat._transport.Admin,chat._transport,"timeout",{id=tostring(id),duration=value});if not chat._destroyed and chat._profileMessage==id then profileStatus.Text=ok and result and "User timed out - "..value or "Timeout failed - Try again" end end)
+    end)
     local settingsHovered=false
     local function styleSettingsButton()
         bind(settingsButton,"BackgroundColor3",settingsMenu.Visible and "Button" or "Hover")
@@ -14335,6 +14432,7 @@ function Library:_createGlobalChat(window, category, options)
         hint.Text=text
         task.delay(4,function() if not chat._destroyed and hintVersion==version and hint.Text==text then hint.Text="" end end)
     end
+    chat._showHint=transientHint
     connect(hint:GetPropertyChangedSignal("Text"),function()
         typingLabel.Visible=hint.Text=="" and typingLabel.Text~="" and not chat._replyTarget
         replyLabel.Visible=hint.Text=="" and chat._replyTarget~=nil
@@ -14380,7 +14478,7 @@ function Library:_createGlobalChat(window, category, options)
         local quoted=row.Quote and row.Quote.Visible and 40 or 0
         local timeWidth=TextService:GetTextSize(row.Clock.Text,10,Fonts.Regular,Vector2.new(200,20)).X
         local inline=bounds.Y<=18 and bounds.X+timeWidth+12<=width
-        local bubbleWidth = math.min(width+24,math.max(132,bounds.X+24+(inline and timeWidth+12 or 0),nameBounds.X+46))
+        local bubbleWidth = math.min(width+24,math.max(132,bounds.X+24+(inline and timeWidth+12 or 0),nameBounds.X+46+(row.Message.Admin and 18 or 0)))
         local bodyHeight=bounds.Y+3
         local bubbleHeight=28+bodyHeight+(inline and 9 or 25)+quoted
         row.Frame.Size = UDim2.new(1,-4,0,bubbleHeight+2)
@@ -14557,7 +14655,7 @@ function Library:_createGlobalChat(window, category, options)
     end
     function chat:DeleteMessage(id)
         for _,row in ipairs(rows) do
-            if row.Message.Id==tostring(id) and row.Own then
+            if row.Message.Id==tostring(id) and (row.Own or self.IsAdmin) then
                 if not self._transport then return self:RemoveMessage(id) end
                 if type(self._transport.Delete)~="function" then return false end
                 task.spawn(function()
@@ -14584,7 +14682,7 @@ function Library:_createGlobalChat(window, category, options)
         local name = short(message.DisplayName or username, 48) or "Unknown"
         local timestamp = tonumber(message.Timestamp) or os.time()
         if timestamp ~= timestamp or timestamp < 0 or timestamp > 32503680000 then timestamp = os.time() end
-        local normalized = {Id=id, Text=text, UserId=userId, Username=username, DisplayName=name, Timestamp=timestamp, Preview=message.Preview==true, Hidden=message.Hidden==true, SenderId=message.SenderId and short(message.SenderId,128) or nil}
+        local normalized = {Id=id, Text=text, UserId=userId, Username=username, DisplayName=name, Timestamp=timestamp, Preview=message.Preview==true, Admin=message.Admin==true, Hidden=message.Hidden==true, SenderId=message.SenderId and short(message.SenderId,128) or nil}
         if type(message.ReplyTo)=="table" and message.ReplyTo.Id then
             local reply=message.ReplyTo
             normalized.ReplyTo={Id=short(reply.Id,128),Deleted=reply.Deleted==true,DisplayName=reply.Hidden and "Hidden User" or short(reply.DisplayName or "Hidden User",48),Text=short(reply.Text or "",120),SenderId=reply.SenderId and short(reply.SenderId,128) or nil,UserId=tonumber(reply.UserId),Hidden=reply.Hidden==true}
@@ -14629,6 +14727,10 @@ function Library:_createGlobalChat(window, category, options)
             Image = normalized.Hidden and "rbxassetid://124074168388309" or "rbxthumb://type=AvatarHeadShot&id=" .. userId .. "&w=150&h=150", ScaleType = Enum.ScaleType.Fit}, frame)
         corner(avatar, 16)
         local sender = label(bubble, name, UDim2.fromOffset(12,8), UDim2.new(1,-24,0,17), "Accent", "Medium", 12)
+        if normalized.Admin then
+            local badge=element("ImageLabel",{Name="AdminBadge",BackgroundTransparency=1,Position=UDim2.fromOffset(12,9),Size=UDim2.fromOffset(14,14),ZIndex=5},bubble)
+            Library:ApplyIcon(badge,"shield-user");bind(badge,"ImageColor3","Accent");sender.Position=UDim2.fromOffset(30,8)
+        end
         sender.TextTruncate = Enum.TextTruncate.AtEnd
         sender:SetAttribute("DendriteNoTranslate", true)
         local clock = label(bubble, messageTime(timestamp), UDim2.new(1,-80,1,-22), UDim2.fromOffset(68,14), "SubText", "Regular", 10)
@@ -14665,14 +14767,19 @@ function Library:_createGlobalChat(window, category, options)
         local function profileHover(active,avatarHover)
             if avatarHover then avatarHovered=active else nameHovered=active end
             local width=math.min(math.max(0,sender.AbsoluteSize.X),TextService:GetTextSize(sender.Text,12,Fonts.Medium,Vector2.new(1000,30)).X)
-            nameUnderline.Position=UDim2.fromOffset(width/2,18)
+            nameUnderline.Position=UDim2.fromOffset(width/2+(normalized.Admin and 18 or 0),18)
             T(nameUnderline,0.2,{Size=UDim2.fromOffset((nameHovered or avatarHovered) and width or 0,1)}):Play()
         end
         local function profileAllowed()
-            if settingsMenu.Visible then return false end
+            if settingsMenu.Visible or profilePanel.Visible then return false end
             for _,other in ipairs(rows) do if other.Menu and other.Menu.Visible then return false end end
             return true
         end
+        rowConnect(nameHit.MouseButton1Click,function() if profileAllowed() then chat:OpenProfile(id) end end)
+        local avatarHit=element("TextButton",{Name="AvatarProfile",Text="",BackgroundTransparency=1,Size=UDim2.new(1,0,1,0),ZIndex=5},avatar)
+        rowConnect(avatarHit.MouseButton1Click,function() if profileAllowed() then chat:OpenProfile(id) end end)
+        rowConnect(avatarHit.MouseEnter,function() if profileAllowed() then profileHover(true,true) end end)
+        rowConnect(avatarHit.MouseLeave,function() profileHover(false,true) end)
         rowConnect(nameHit.MouseEnter,function() if profileAllowed() then profileHover(true,false) end end)
         rowConnect(nameHit.MouseLeave,function() profileHover(false,false) end)
         rowConnect(avatar.MouseEnter,function() if profileAllowed() then profileHover(true,true) end end)
@@ -14712,9 +14819,9 @@ function Library:_createGlobalChat(window, category, options)
         end
         menuIcon(action,isOwn and "Trash" or "Block")
         row.Action=action
-        sender.Size=UDim2.new(1,-46,0,17)
+        sender.Size=UDim2.new(1,normalized.Admin and -64 or -46,0,17)
         local function menuOpen()
-            if settingsMenu.Visible then return true end
+            if settingsMenu.Visible or profilePanel.Visible then return true end
             for _,other in ipairs(rows) do if other.Menu and other.Menu.Visible then return true end end
             return false
         end
@@ -14728,6 +14835,12 @@ function Library:_createGlobalChat(window, category, options)
         rowConnect(more.MouseButton1Click,function()
             if settingsMenu.Visible then return end
             local opening=not menu.Visible
+            if chat.IsAdmin and not isOwn and not row.AdminDelete then
+                local remove=element("TextButton",{Name="AdminDelete",Text="Delete message",TextSize=12,AutoButtonColor=false,BackgroundTransparency=0.45,Position=UDim2.fromOffset(6,96),Size=UDim2.new(1,-12,0,30),ZIndex=41},menu,"Button")
+                corner(remove,5);bind(remove,"TextColor3","Text");bind(remove,"Font","Medium",true);menuIcon(remove,"Trash")
+                row.AdminDelete=remove;rowConnect(remove.MouseButton1Click,function() menu.Visible=false;chat:DeleteMessage(id) end)
+            end
+            if row.AdminDelete then row.AdminDelete.Visible=chat.IsAdmin==true;menu.Size=UDim2.fromOffset(168,chat.IsAdmin and 132 or 98) end
             for _,other in ipairs(rows) do if other.Menu then other.Menu.Visible=false end end
             settingsMenu.Visible=false
             if opening then
@@ -14737,7 +14850,7 @@ function Library:_createGlobalChat(window, category, options)
                     local x=position.X-origin.X+more.AbsoluteSize.X+6
                     local y=position.Y-origin.Y
                     if x+168>root.AbsoluteSize.X-4 then x=position.X-origin.X-174 end
-                    menu.Position=UDim2.fromOffset(math.max(4,x),math.clamp(y,4,math.max(4,root.AbsoluteSize.Y-102)))
+                    menu.Position=UDim2.fromOffset(math.max(4,x),math.clamp(y,4,math.max(4,root.AbsoluteSize.Y-menu.AbsoluteSize.Y-4)))
                 end
             end
             menu.Visible=opening
@@ -14769,7 +14882,7 @@ function Library:_createGlobalChat(window, category, options)
         if live==true and id and not alreadyNotified and not isOwn and toMe and not blocked[senderKey(normalized)] and self.NotifySoundEnabled and not self:IsVisible() then
             pcall(function()
                 local service=SRV("SoundService")
-                if not self._notifySound then self._notifySound=Create("Sound",{Name="DendriteReplyNotify",SoundId="rbxassetid://91271439961236",Volume=0.65,Looped=false,Parent=service}) end
+                if not self._notifySound then self._notifySound=Create("Sound",{Name="DendriteReplyNotify",SoundId="rbxassetid://91271439961236",Volume=1,Looped=false,Parent=service}) end
                 service:PlayLocalSound(self._notifySound)
             end)
         end
@@ -14835,6 +14948,7 @@ function Library:_createGlobalChat(window, category, options)
             if kind~=Enum.UserInputType.MouseButton1 and kind~=Enum.UserInputType.Touch then return end
             local point=inputObject.Position
             if not point then return end
+            if profilePanel.Visible and not contains(profilePanel,point) then profilePanel.Visible=false;chat._profileRequest=(chat._profileRequest or 0)+1 end
             if not contains(settingsButton,point) and not contains(settingsMenu,point) then settingsMenu.Visible=false end
             for _,row in ipairs(rows) do
                 if row.Menu and not contains(row.More,point) and not contains(row.Menu,point) then row.Menu.Visible=false;row.More.Visible=false end
@@ -14909,10 +15023,15 @@ function Library:_createGlobalChat(window, category, options)
             self._pendingSend=nil
             setSending(false)
             if not ok or result == false or err then
-                if err=="spam_detected" then
+                if err=="hidden_mode_disabled" then
+                    self._serverHiddenMode=false;self:SetHiddenMode(false);transientHint("Hidden Mode is currently disabled")
+                elseif err=="timed_out" then
+                    self._timeoutUntil=os.clock()+(retryAfter or 1)
+                    transientHint("You are timed out - "..tostring(retryAfter or 1).."s remaining")
+                elseif err=="spam_detected" then
                     spamUntil=os.clock()+30;spamLastAt=os.clock()
                     showSlowmode(retryAfter or slowmode+5,true)
-                elseif err=="rate_limited" or err=="slowmode" then showSlowmode(math.max(1,slowmode))
+                elseif err=="rate_limited" or err=="slowmode" then showSlowmode(math.max(1,retryAfter or slowmode))
                 else hint.Text="Message not sent · Draft kept" end
                 return
             end
@@ -15009,6 +15128,9 @@ function Library:_createGlobalChat(window, category, options)
     if options.Transport then chat:SetTransport(options.Transport)
     elseif options.Endpoint then
         chat:SetTransport(self:CreateChatTransport({Endpoint=options.Endpoint,AccessKey=options.AccessKey,GetAccessKey=options.GetAccessKey,Request=options.Request,AllowLocalhost=options.AllowLocalhost,InitialHistoryLimit=options.InitialHistoryLimit,
+            OnTimeout=function(seconds) if not chat._destroyed then chat._timeoutUntil=seconds>0 and os.clock()+seconds or nil end end,
+            OnAdmin=function(enabled) if not chat._destroyed then chat:SetAdmin(enabled) end end,
+            OnSettings=function(value) if not chat._destroyed then chat:SetServerSettings(value) end end,
             OnTyping=function(users) if not chat._destroyed then chat:SetTypingUsers(users) end end,
             PollWhenHidden=function() return not chat._destroyed and chat.NotifySoundEnabled end,
             IsVisible=function() return chat:IsVisible() end}))
