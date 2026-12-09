@@ -779,6 +779,7 @@ end
 function Library:Unload()
     if self._unloading then return end
     self._unloading = true
+    if self._activeWindow and self._activeWindow._activeUsersFooter then self._activeWindow._activeUsersFooter:Destroy() end
     if self._snow then self._snow:Destroy() end
     if self._activeWindow and self._activeWindow._mascot then self._activeWindow._mascot:Destroy() end
     while self._globalChats and #self._globalChats > 0 do self._globalChats[#self._globalChats]:Destroy() end
@@ -3456,30 +3457,71 @@ function Library:_getSnapshot() local d = {} for id, c in pairs(self._controls) 
 
 
 function Library:_createActiveUsersFooter(window,body,sidebar,z)
-    sidebar.Size=UDim2.new(0,100,1,-52)
+    sidebar.Size=UDim2.new(0,100,1,-54)
     local outline=Create("Frame",{Name="SidebarOutline",BackgroundTransparency=1,BorderSizePixel=0,Size=UDim2.new(0,100,1,0),ZIndex=z+1,Parent=body},{Create("UICorner",{CornerRadius=UDim.new(0,4)})})
     local border=sidebar:FindFirstChildOfClass("UIStroke");if border then border.Parent=outline end
-    local footer=Create("Frame",{Name="ActiveUsersFooter",BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.new(0,0,1,-52),Size=UDim2.fromOffset(100,52),ZIndex=z+2,Parent=body})
+    local footer=Create("Frame",{Name="ActiveUsersFooter",BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.new(0,0,1,-54),Size=UDim2.fromOffset(100,54),ZIndex=z+2,Parent=body})
     local divider=Create("Frame",{BackgroundColor3=Theme.Stroke,BackgroundTransparency=0.65,BorderSizePixel=0,Position=UDim2.fromOffset(12,2),Size=UDim2.new(1,-24,0,1),ZIndex=z+2,Parent=footer})
-    local row=Create("Frame",{Name="ActiveUsersValue",BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(8,10),Size=UDim2.new(1,-16,0,20),ZIndex=z+2,Parent=footer},{Create("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,HorizontalAlignment=Enum.HorizontalAlignment.Center,VerticalAlignment=Enum.VerticalAlignment.Center,SortOrder=Enum.SortOrder.LayoutOrder,Padding=UDim.new(0,6)})})
-    local dot=Create("Frame",{Name="ActiveUsersDot",BackgroundColor3=Theme.SubText,BorderSizePixel=0,Size=UDim2.fromOffset(6,6),LayoutOrder=1,ZIndex=z+3,Parent=row},{Create("UICorner",{CornerRadius=UDim.new(1,0)})})
-    local count=Create("TextLabel",{Name="ActiveUsersCount",BackgroundTransparency=1,Text="—",TextColor3=Theme.Text,Font=Fonts.Medium,TextSize=15,AutomaticSize=Enum.AutomaticSize.X,Size=UDim2.fromOffset(0,20),LayoutOrder=2,ZIndex=z+3,Parent=row})
-    local caption=Create("TextLabel",{Name="ActiveUsersCaption",BackgroundTransparency=1,Text="Active Users",TextColor3=Theme.SubText,Font=Fonts.Regular,TextSize=9,Position=UDim2.fromOffset(6,32),Size=UDim2.new(1,-12,0,12),ZIndex=z+3,Parent=footer})
+    local row=Create("Frame",{Name="ActiveUsersValue",BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(6,9),Size=UDim2.new(1,-12,0,24),ZIndex=z+2,Parent=footer},{Create("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,HorizontalAlignment=Enum.HorizontalAlignment.Center,VerticalAlignment=Enum.VerticalAlignment.Center,SortOrder=Enum.SortOrder.LayoutOrder,Padding=UDim.new(0,6)})})
+    local neuron=Create("Frame",{Name="ActiveUsersNeuron",BackgroundTransparency=1,BorderSizePixel=0,Size=UDim2.fromOffset(22,22),LayoutOrder=1,ZIndex=z+3,Parent=row})
+    local branches={};local motion={};local sparks={};local green=Color3.fromRGB(94,220,105);local bright=Color3.fromRGB(163,255,140)
+    local function segment(ax,ay,bx,by,alpha)
+        local dx,dy=bx-ax,by-ay
+        local branch=Create("Frame",{BackgroundColor3=green,BackgroundTransparency=alpha,BorderSizePixel=0,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromOffset((ax+bx)/2,(ay+by)/2),Size=UDim2.fromOffset(math.sqrt(dx*dx+dy*dy),1),Rotation=math.atan2(dy,dx)*180/math.pi,ZIndex=z+3,Parent=neuron},{Create("UICorner",{CornerRadius=UDim.new(1,0)})})
+        branches[#branches+1]=branch
+    end
+    local endpoints={}
+    for index,degrees in ipairs({-112,-65,-18,34,86,139,184}) do
+        local angle=math.rad(degrees);local length=({10,10,9,10,9,10,8})[index];local jx,jy=11+math.cos(angle)*5.8,11+math.sin(angle)*5.8
+        local ex,ey=11+math.cos(angle)*length,11+math.sin(angle)*length;endpoints[index]={ex,ey}
+        segment(11,11,jx,jy,0.17);segment(jx,jy,ex,ey,0.34)
+        for _,side in ipairs({-0.64,0.64}) do segment(jx,jy,jx+math.cos(angle+side)*3.9,jy+math.sin(angle+side)*3.9,0.48) end
+    end
+    local halo=Create("Frame",{Name="NeuronGlow",BackgroundColor3=green,BackgroundTransparency=0.85,BorderSizePixel=0,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromOffset(11,11),Size=UDim2.fromOffset(11,11),ZIndex=z+4,Parent=neuron},{Create("UICorner",{CornerRadius=UDim.new(1,0)})})
+    local haloScale=Create("UIScale",{Scale=0.9,Parent=halo})
+    local core=Create("Frame",{Name="ActiveUsersNeuronCore",BackgroundColor3=green,BorderSizePixel=0,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromOffset(11,11),Size=UDim2.fromOffset(5,5),ZIndex=z+5,Parent=neuron},{Create("UICorner",{CornerRadius=UDim.new(1,0)})})
+    local nucleus=Create("Frame",{BackgroundColor3=bright,BackgroundTransparency=0.1,BorderSizePixel=0,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromOffset(11,11),Size=UDim2.fromOffset(2,2),ZIndex=z+6,Parent=neuron},{Create("UICorner",{CornerRadius=UDim.new(1,0)})})
+    motion[#motion+1]=TweenService:Create(haloScale,TweenInfo.new(1.7,Enum.EasingStyle.Sine,Enum.EasingDirection.InOut,-1,true),{Scale=1.15})
+    for index,ray in ipairs({2,5}) do
+        local spark=Create("Frame",{Name="NeuronImpulse",Visible=false,BackgroundColor3=bright,BackgroundTransparency=0.2,BorderSizePixel=0,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.fromOffset(11,11),Size=UDim2.fromOffset(2,2),ZIndex=z+4,Parent=neuron},{Create("UICorner",{CornerRadius=UDim.new(1,0)})})
+        sparks[#sparks+1]=spark;motion[#motion+1]=TweenService:Create(spark,TweenInfo.new(1.8+index*0.2,Enum.EasingStyle.Sine,Enum.EasingDirection.Out,-1,false,index*0.35),{Position=UDim2.fromOffset(endpoints[ray][1],endpoints[ray][2]),BackgroundTransparency=1})
+    end
+    local count=Create("TextLabel",{Name="ActiveUsersCount",BackgroundTransparency=1,Text="—",TextColor3=Theme.Text,Font=Fonts.Medium,TextSize=15,TextScaled=true,TextXAlignment=Enum.TextXAlignment.Left,Size=UDim2.fromOffset(15,22),LayoutOrder=2,ZIndex=z+3,Parent=row},{Create("UITextSizeConstraint",{MinTextSize=10,MaxTextSize=15})})
+    local caption=Create("TextLabel",{Name="ActiveUsersCaption",BackgroundTransparency=1,Text="Active Users",TextColor3=Theme.SubText,Font=Fonts.Regular,TextSize=10,Position=UDim2.fromOffset(6,34),Size=UDim2.new(1,-12,0,13),ZIndex=z+3,Parent=footer})
     count:SetAttribute("DendriteNoTranslate",true);caption:SetAttribute("DendriteNoTranslate",true)
-    local status={Online=false,Frame=footer}
+    local status={Online=false,Frame=footer,_playing=false}
+    function status:SyncMotion()
+        local visible=self.Online and not self._destroyed and footer.Parent~=nil;local current=footer
+        while visible and current do
+            if current:IsA("GuiObject") and current.Visible==false or current:IsA("ScreenGui") and current.Enabled==false then visible=false end
+            current=current.Parent
+        end
+        if visible==self._playing then return end;self._playing=visible
+        for _,spark in ipairs(sparks) do spark.Visible=visible end
+        for _,tween in ipairs(motion) do if visible then tween:Play() elseif tween.Pause then tween:Pause() elseif tween.Cancel then tween:Cancel() end end
+    end
     function status:ApplyTheme()
-        if not footer.Parent then return end
+        if self._destroyed or not footer.Parent then return end
         divider.BackgroundColor3=Theme.Stroke;count.TextColor3=Theme.Text;count.Font=Fonts.Medium;caption.TextColor3=Theme.SubText;caption.Font=Fonts.Regular
-        dot.BackgroundColor3=self.Online and Color3.fromRGB(57,205,127) or Theme.SubText
+        local ink=self.Online and green or Theme.SubText;core.BackgroundColor3=ink;halo.BackgroundColor3=ink;nucleus.BackgroundColor3=self.Online and bright or Theme.SubText
+        for _,branch in ipairs(branches) do branch.BackgroundColor3=ink end
+        for _,spark in ipairs(sparks) do spark.BackgroundColor3=bright end
+        count.Size=UDim2.fromOffset(math.clamp(TextService:GetTextSize(count.Text,15,Fonts.Medium,Vector2.new(1000,24)).X+2,15,56),22)
+        self:SyncMotion()
     end
     function status:Set(value,online)
-        if not footer.Parent then return end
-        self.Online=online==true and type(value)=="number" and value>=0 and value==math.floor(value)
+        if self._destroyed or not footer.Parent then return end
+        self.Online=online==true and type(value)=="number" and value>=0 and value<math.huge and value==math.floor(value)
         local display=self.Online and tostring(value) or "—"
         if count.Text~=display then count.Text=display;count.TextTransparency=0.25;T(count,0.18,{TextTransparency=0}):Play() end
         self:ApplyTheme()
     end
-    window._activeUsersFooter=status
+    function status:Destroy() if self._destroyed then return end;self._destroyed=true;for _,tween in ipairs(motion) do tween:Cancel() end end
+    if self._connect then
+        for _,surface in ipairs({body,self._rootFrame}) do if surface then self:_connect(surface:GetPropertyChangedSignal("Visible"),function() status:SyncMotion() end) end end
+        if footer.Destroying then self:_connect(footer.Destroying,function() status:Destroy() end) end
+    end
+    status:ApplyTheme();window._activeUsersFooter=status
     return status
 end
 
