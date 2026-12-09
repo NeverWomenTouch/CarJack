@@ -13910,12 +13910,14 @@ function Library:CreateChatTransport(options)
     end
     local function now() return DateTime.now().UnixTimestampMillis end
     local function call(path, method, data, authenticated, timeout)
+        local sentToken=token
         local headers = {["Content-Type"]="application/json"}
         if authenticated and token then headers.Authorization="Bearer "..token end
         local requestData={Url=endpoint..path,Method=method,Headers=headers,Timeout=timeout or 25}
         if data then requestData.Body=HttpService:JSONEncode(data) end
         local ok,response=pcall(requester,requestData)
         if not ok or type(response)~="table" then return 0,{error="network_unavailable"} end
+        if authenticated and sentToken~=token then return 409,{error="stale_session"} end
         local status=tonumber(response.StatusCode or response.Status) or 0
         local decoded,result=pcall(function() return HttpService:JSONDecode(response.Body or response.body or "") end)
         if not decoded or type(result)~="table" then return status,{error="invalid_response"} end
@@ -13928,6 +13930,14 @@ function Library:CreateChatTransport(options)
             end
         end
         if status==200 and type(result.timeoutRemaining)=="number" and type(options.OnTimeout)=="function" then pcall(options.OnTimeout,result.timeoutRemaining) end
+        local freshBadges=type(result.badgeVersion)~="number" or result.badgeVersion>=(adapter._badgeCursor or -1)
+        if status==200 and freshBadges and type(result.badgeVersion)=="number" then adapter._badgeCursor=result.badgeVersion end
+        if status==200 and freshBadges and type(result.updates)=="table" and type(options.OnBadgeUpdates)=="function" then pcall(options.OnBadgeUpdates,result.updates) end
+        if status==200 and type(result.announcementVersion)=="number" and result.announcementVersion>=(adapter._announcementCursor or -1) then
+            adapter._announcementCursor=result.announcementVersion
+            if type(options.OnAnnouncement)=="function" then pcall(options.OnAnnouncement,result.announcement) end
+        end
+        if status==200 and type(result.badgeEnabled)=="boolean" and type(options.OnBadgeState)=="function" then pcall(options.OnBadgeState,result.badgeEnabled) end
         if status==200 and type(result.admin)=="boolean" and type(options.OnAdmin)=="function" then pcall(options.OnAdmin,result.admin) end
         return status,result
     end
@@ -13952,6 +13962,7 @@ function Library:CreateChatTransport(options)
             if type(data.token)~="string" or not data.token:match("^[%w_-]+$") or #data.token~=43 or type(data.expiresAt)~="number" then error("invalid_session",0) end
             if adapter._generation~=generation then return false end
             token,expiresAt=data.token,data.expiresAt
+            adapter._badgeCursor=-1;adapter._announcementCursor=-1
             adapter.Profile=data.profile
             adapter._freshSession=true
             return true
@@ -14022,7 +14033,7 @@ function Library:CreateChatTransport(options)
                     if self._generation~=generation then break end
                     if self._freshSession then self._freshSession=false; report("Connected") end
                     local pollToken=token
-                    local status,data=call('/v1/messages?after='..string.format('%.0f',cursor)..'&wait='..(initial and '0' or '20')..'&limit='..tostring(math.clamp(math.floor(tonumber(options.InitialHistoryLimit) or 10),1,60)),'GET',nil,true)
+                    local status,data=call('/v1/messages?after='..string.format('%.0f',cursor)..'&wait='..(initial and '0' or '20')..'&limit='..tostring(math.clamp(math.floor(tonumber(options.InitialHistoryLimit) or 10),1,60))..'&badges='..tostring(self._badgeCursor or -1),'GET',nil,true)
                     if self._generation~=generation then break end
                     if self._resetCursor then
                         cursor=0;initial=true;self._resetCursor=false;task.wait(0.05)
@@ -14048,6 +14059,16 @@ function Library:CreateChatTransport(options)
                 end
             end
         end)
+        if type(options.OnAnnouncement)=="function" then task.spawn(function()
+            while self._generation==generation do
+                if session(generation) and self._generation==generation then
+                    local pollToken=token
+                    local code=call('/v1/announcements?version='..tostring(self._announcementCursor or -1)..'&wait=20','GET',nil,true,25)
+                    if code==401 and token==pollToken then token=nil;expiresAt=0 end
+                    task.wait(code==200 and 0.1 or 2)
+                else task.wait(2) end
+            end
+        end) end
         task.spawn(function()
             while self._generation==generation do
                 if session(generation) and self._generation==generation then call('/v1/presence','POST',{placeId=game and game.PlaceId and game.PlaceId>0 and game.PlaceId or nil,universeId=game and game.GameId and game.GameId>0 and game.GameId or nil},true,5) end
@@ -14073,6 +14094,11 @@ function Library:CreateChatTransport(options)
         task.spawn(function()
             if self._generation==generation then call('/v1/typing','POST',{typing=active==true,hidden=hidden==true},true,5) end
         end)
+    end
+    function adapter:ReactAnnouncement(id,enabled)
+        if not session(self._generation) then return false end
+        local status=call('/v1/announcements/react','POST',{id=id,enabled=enabled==true},true,10)
+        return status==200
     end
     function adapter:Admin(action,data)
         if not session(self._generation) then return false,"reconnecting" end
@@ -14108,6 +14134,87 @@ function Library:CreateChatTransport(options)
     return adapter
 end
 
+function Library:_createAnnouncementOverlay(chat,bind,connect)
+    local overlay={_animations={},_destroyed=false}
+    local function node(kind,props,parent,role)
+        props.Parent=parent
+        if kind=="Frame" or kind=="CanvasGroup" or kind=="TextButton" or kind=="TextLabel" or kind=="ImageLabel" or kind=="ScrollingFrame" then props.BorderSizePixel=0 end
+        local value=Create(kind,props);if role then bind(value,"BackgroundColor3",role) end;return value
+    end
+    local function round(value,radius) Create("UICorner",{CornerRadius=UDim.new(0,radius),Parent=value}) end
+    local function text(parent,value,size,role)
+        local label=node("TextLabel",{BackgroundTransparency=1,Text=value,TextSize=size,RichText=false,TextWrapped=false,ZIndex=3},parent)
+        bind(label,"TextColor3",role or "Text");bind(label,"Font","Medium",true);label:SetAttribute("DendriteNoTranslate",true);return label
+    end
+    local layer=node("Frame",{Name="GlobalAnnouncementOverlay",Visible=false,BackgroundTransparency=1,Size=UDim2.new(1,0,1,0),ZIndex=30000},self._rootGui or chat.Page._frame)
+    local shadow=node("Frame",{Name="AnnouncementShadow",BackgroundTransparency=1,AnchorPoint=Vector2.new(0.5,0),ZIndex=1},layer,"Bg");round(shadow,17)
+    local card=node("CanvasGroup",{Name="GlobalAnnouncement",GroupTransparency=1,BackgroundTransparency=0.03,AnchorPoint=Vector2.new(0.5,0),ZIndex=2},layer,function() return Theme.Panel:Lerp(Theme.Accent,0.025) end);round(card,14)
+    local border=Create("UIStroke",{Thickness=1,Transparency=0.58,Parent=card});bind(border,"Color","Accent")
+    local scale=Create("UIScale",{Scale=1,Parent=card})
+    local image=node("ImageLabel",{Name="AnnouncementDendra",BackgroundTransparency=1,Image="rbxassetid://86429033900670",ScaleType=Enum.ScaleType.Fit,AnchorPoint=Vector2.new(0.5,0),Position=UDim2.new(0.5,0,0,12),ZIndex=3},card)
+    local caption=text(card,"GLOBAL ANNOUNCEMENT",9,"SubText")
+    local scroll=node("ScrollingFrame",{Name="AnnouncementTextViewport",BackgroundTransparency=1,ScrollBarThickness=2,CanvasSize=UDim2.new(0,0,0,0),ScrollingDirection=Enum.ScrollingDirection.Y,ClipsDescendants=true,ZIndex=3},card);bind(scroll,"ScrollBarImageColor3","Accent")
+    local message=text(scroll,"",14,"Text");message.Name="AnnouncementText";message.TextWrapped=true;message.TextYAlignment=Enum.TextYAlignment.Top
+    local reaction=node("TextButton",{Name="AnnouncementReaction",Text="",AutoButtonColor=false,AnchorPoint=Vector2.new(0.5,0),Size=UDim2.fromOffset(64,34),ZIndex=3},card,function() return Theme.Button:Lerp(Theme.Accent,overlay.Reacted and 0.16 or 0.025) end);round(reaction,12)
+    local reactionBorder=Create("UIStroke",{Thickness=1,Transparency=0.6,Parent=reaction});bind(reactionBorder,"Color","Accent")
+    local reactionScale=Create("UIScale",{Scale=1,Parent=reaction})
+    local emoji=text(reaction,"",21,"Text");emoji.Name="AnnouncementEmoji";emoji.Position=UDim2.fromOffset(12,2);emoji.Size=UDim2.fromOffset(40,30)
+    local countPlate=node("Frame",{Name="AnnouncementCountPlate",AnchorPoint=Vector2.new(1,0),Position=UDim2.new(1,7,0,-6),Size=UDim2.fromOffset(24,18),ZIndex=4},reaction,function() return Theme.Panel:Lerp(Theme.Accent,0.13) end);round(countPlate,8)
+    local count=text(countPlate,"0",10,"Accent");count.Name="AnnouncementReactionCount";count.ZIndex=5;count.Size=UDim2.new(1,0,1,0)
+    local countScale=Create("UIScale",{Scale=1,Parent=countPlate})
+    local progress=node("Frame",{Name="AnnouncementLifetime",Position=UDim2.new(0,14,1,-3),Size=UDim2.new(1,-28,0,2),BackgroundTransparency=0.22,ZIndex=3},card,"Accent");round(progress,1)
+    local function animate(target,duration,properties) local tween=T(target,duration,properties);overlay._animations[#overlay._animations+1]=tween;tween:Play();return tween end
+    local function stop()
+        for _,tween in ipairs(overlay._animations) do if tween.Cancel then tween:Cancel() end end;overlay._animations={}
+        if overlay._timer and task.cancel then pcall(task.cancel,overlay._timer) end;overlay._timer=nil
+    end
+    function overlay:Relayout()
+        if self._destroyed or not self.Message then return end
+        local viewport=layer.AbsoluteSize;if viewport.X<100 or viewport.Y<100 then viewport=Vector2.new(800,600) end
+        local width=math.min(460,viewport.X-32);local portrait=viewport.Y<500 and 72 or 100
+        local top=math.clamp(viewport.Y*0.065,24,62);local bodyTop=portrait+48
+        local bounds=TextService:GetTextSize(self.Message.Text,14,Fonts.Medium,Vector2.new(math.max(80,width-48),100000))
+        local bodyHeight=math.max(22,math.min(bounds.Y+4,math.max(48,viewport.Y-top-bodyTop-(self.Message.Emoji and 90 or 50))))
+        self.Height=bodyTop+bodyHeight+(self.Message.Emoji and 62 or 26);self.Top=top
+        card.Size=UDim2.fromOffset(width,self.Height);shadow.Size=UDim2.fromOffset(width+8,self.Height+8);shadow.Position=UDim2.new(0.5,0,0,top+7)
+        image.Size=UDim2.fromOffset(portrait,portrait);caption.Position=UDim2.fromOffset(16,portrait+19);caption.Size=UDim2.new(1,-32,0,14)
+        scroll.Position=UDim2.fromOffset(24,bodyTop);scroll.Size=UDim2.new(1,-48,0,bodyHeight);scroll.CanvasSize=UDim2.fromOffset(0,bounds.Y+4);message.Size=UDim2.new(1,0,0,bounds.Y+4)
+        reaction.Position=UDim2.new(0.5,0,0,bodyTop+bodyHeight+16);reaction.Visible=self.Message.Emoji~=nil and self.Message.Emoji~=""
+        local number=TextService:GetTextSize(count.Text,10,Fonts.Medium,Vector2.new(200,20)).X;countPlate.Size=UDim2.fromOffset(math.clamp(number+10,22,80),18)
+    end
+    function overlay:Hide()
+        if self._destroyed or not self.Message then return end
+        stop();self.Message=nil;self._serial=(self._serial or 0)+1;local serial=self._serial
+        animate(card,0.22,{Position=UDim2.new(0.5,0,0,(self.Top or 30)-18),GroupTransparency=1});animate(shadow,0.18,{BackgroundTransparency=1})
+        self._timer=task.delay(0.23,function() if not self._destroyed and self._serial==serial then layer.Visible=false;self._timer=nil end end)
+    end
+    function overlay:Show(packet)
+        if self._destroyed then return end
+        if type(packet)~="table" then self:Hide();return end
+        if type(packet.Text)~="string" or #packet.Text>4000 or not utf8.len(packet.Text) or not packet.Id or #tostring(packet.Id)>80 then return end
+        local remaining=math.clamp(tonumber(packet.Remaining) or 0,0,86400);if remaining<=0 then self:Hide();return end
+        local fresh=not self.Message or self.Message.Id~=packet.Id;local oldCount=count.Text
+        self.Message={Id=tostring(packet.Id),Text=packet.Text,Emoji=type(packet.Emoji)=="string" and packet.Emoji or nil};self.Reacted=packet.Reacted==true
+        message.Text=packet.Text;emoji.Text=self.Message.Emoji or "";count.Text=tostring(math.clamp(math.floor(tonumber(packet.Count) or 0),0,1000000000));reactionBorder.Transparency=self.Reacted and 0.3 or 0.65
+        bind(reaction,"BackgroundColor3",function() return Theme.Button:Lerp(Theme.Accent,self.Reacted and 0.16 or 0.025) end);self:Relayout()
+        if fresh then
+            stop();self._serial=(self._serial or 0)+1;local serial=self._serial;layer.Visible=true;scroll.CanvasPosition=Vector2.new(0,0);card.Position=UDim2.new(0.5,0,0,-self.Height-24);card.GroupTransparency=1;card.Rotation=-1;scale.Scale=0.94;progress.Size=UDim2.new(1,-28,0,2)
+            animate(card,0.48,{Position=UDim2.new(0.5,0,0,self.Top),GroupTransparency=0,Rotation=0});animate(scale,0.4,{Scale=1});animate(shadow,0.35,{BackgroundTransparency=0.78});animate(progress,remaining,{Size=UDim2.new(0,0,0,2)})
+            self._timer=task.delay(remaining,function() if not self._destroyed and self._serial==serial then self._timer=nil;self:Hide() end end)
+        elseif oldCount~=count.Text then countScale.Scale=0.82;T(countScale,0.18,{Scale=1}):Play() end
+    end
+    connect(reaction.MouseEnter,function() T(reactionScale,0.12,{Scale=1.05}):Play() end)
+    connect(reaction.MouseLeave,function() T(reactionScale,0.12,{Scale=1}):Play() end)
+    connect(reaction.MouseButton1Click,function()
+        if overlay._busy or not overlay.Message or not overlay.Message.Emoji or not chat._transport or not chat._transport.ReactAnnouncement then return end
+        local id=overlay.Message.Id;local enabled=not overlay.Reacted;overlay._busy=true;reactionScale.Scale=0.92;T(reactionScale,0.18,{Scale=1}):Play()
+        task.spawn(function() pcall(chat._transport.ReactAnnouncement,chat._transport,id,enabled);if not overlay._destroyed then overlay._busy=false end end)
+    end)
+    connect(layer:GetPropertyChangedSignal("AbsoluteSize"),function() overlay:Relayout();if overlay.Message then card.Position=UDim2.new(0.5,0,0,overlay.Top) end end)
+    function overlay:Destroy() if self._destroyed then return end;self._destroyed=true;stop();layer:Destroy() end
+    return overlay
+end
+
 function Library:_createGlobalChat(window, category, options)
     local supplied = options or {}
     options = table.clone(self.GlobalChatSettings or {})
@@ -14128,6 +14235,11 @@ function Library:_createGlobalChat(window, category, options)
     local deletedIds,deletedOrder={},{}
     local notificationIds,notificationOrder={},{}
     chat.NotifySoundEnabled=options.NotifySound~=false
+    function chat:ShowAnnouncement(packet)
+        if self._destroyed then return end
+        if not self._announcementOverlay and type(packet)=="table" then self._announcementOverlay=Library:_createAnnouncementOverlay(self,self._announcementBind,self._announcementConnect) end
+        if self._announcementOverlay then self._announcementOverlay:Show(packet) end
+    end
     function chat:IsVisible()
         if self._destroyed or not page._frame.Visible or category._container and not category._container.Visible then return false end
         if Library._rootFrame and not Library._rootFrame.Visible then return false end
@@ -14158,6 +14270,7 @@ function Library:_createGlobalChat(window, category, options)
         if color then bind(node, "BackgroundColor3", color) end
         return node
     end
+    chat._announcementBind=bind;chat._announcementConnect=connect
     local function label(parent, text, position, size, role, font, textSize)
         local node = element("TextLabel", {BackgroundTransparency = 1, Text = text, Position = position, Size = size,
             TextSize = textSize or 13, TextXAlignment = Enum.TextXAlignment.Left, RichText = false}, parent)
@@ -14320,38 +14433,83 @@ function Library:_createGlobalChat(window, category, options)
         self.IsAdmin=enabled==true;adminBadge.Visible=self.IsAdmin
         settingsMenu.Size=UDim2.fromOffset(230,self.IsAdmin and 130 or 98);settingsMenu.Position=UDim2.new(0,12,1,self.IsAdmin and -190 or -158)
     end
-    connect(adminBadge.MouseButton1Click,function() chat.AdminBadge=not chat.AdminBadge;badgeState.Text=chat.AdminBadge and "On" or "Off";bind(badgeState,"TextColor3",chat.AdminBadge and "Accent" or "SubText");if chat._transport then chat._transport.AdminBadge=chat.AdminBadge end end)
+    function chat:SetAdminBadge(enabled,sync)
+        self.AdminBadge=enabled==true;badgeState.Text=self.AdminBadge and "On" or "Off";bind(badgeState,"TextColor3",self.AdminBadge and "Accent" or "SubText")
+        if self._transport then self._transport.AdminBadge=self.AdminBadge end
+        if self.ApplyBadgeUpdates then local updates={};for _,row in ipairs(rows) do if row.Own then updates[#updates+1]={Id=row.Message.Id,Admin=self.AdminBadge and self.IsAdmin==true} end end;self:ApplyBadgeUpdates(updates) end
+        if sync==false or not self._transport or type(self._transport.Admin)~="function" then return end
+        self._badgeVersion=(self._badgeVersion or 0)+1
+        if self._badgeSyncing then return end
+        self._badgeSyncing=true
+        task.spawn(function()
+            while not self._destroyed do
+                local version=self._badgeVersion;local enabled=self.AdminBadge
+                local ok,result=pcall(self._transport.Admin,self._transport,"badge",{enabled=enabled})
+                if self._destroyed then break end
+                if version==self._badgeVersion then if not ok or not result then transientHint("Badge setting could not update") end;break end
+            end
+            self._badgeSyncing=false
+        end)
+    end
+    connect(adminBadge.MouseButton1Click,function() chat:SetAdminBadge(not chat.AdminBadge) end)
     connect(adminBadge.MouseEnter,function() adminBadge.BackgroundTransparency=0.1;bind(adminBadge,"BackgroundColor3","Hover") end)
     connect(adminBadge.MouseLeave,function() adminBadge.BackgroundTransparency=1 end)
-    local profilePanel=element("Frame",{Name="AdminProfile",Visible=false,Active=true,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.new(0.5,0,0.5,0),Size=UDim2.new(1,-48,0,248),ZIndex=60},root,"Panel")
-    corner(profilePanel,12);stroke(profilePanel)
-    Create("UISizeConstraint",{MaxSize=Vector2.new(360,248),Parent=profilePanel})
-    local profileAvatar=element("ImageLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(16,16),Size=UDim2.fromOffset(52,52),ZIndex=61},profilePanel);corner(profileAvatar,26)
-    local profileName=label(profilePanel,"User profile",UDim2.fromOffset(80,16),UDim2.new(1,-120,0,22),"Accent","Medium",14);profileName.ZIndex=61
-    local profileDetails=label(profilePanel,"",UDim2.fromOffset(80,42),UDim2.new(1,-96,0,68),"SubText","Regular",11);profileDetails.ZIndex=61;profileDetails.TextWrapped=true;profileDetails.TextYAlignment=Enum.TextYAlignment.Top
-    local profileClose=element("TextButton",{Text="×",TextSize=20,BackgroundTransparency=1,Position=UDim2.new(1,-34,0,8),Size=UDim2.fromOffset(26,26),ZIndex=62},profilePanel);bind(profileClose,"TextColor3","SubText")
-    local durationInput=element("TextBox",{Text="",PlaceholderText="Duration - 1s / 1m / 1h / 1d",TextSize=12,ClearTextOnFocus=false,Position=UDim2.fromOffset(16,130),Size=UDim2.new(1,-32,0,32),ZIndex=61},profilePanel,"Button");corner(durationInput,6);bind(durationInput,"TextColor3","Text");bind(durationInput,"PlaceholderColor3","SubText");bind(durationInput,"Font","Regular",true)
-    local timeoutButton=element("TextButton",{Text="Timeout user",TextSize=12,AutoButtonColor=false,Position=UDim2.fromOffset(16,174),Size=UDim2.new(1,-32,0,32),ZIndex=61},profilePanel,"Button");corner(timeoutButton,6);bind(timeoutButton,"TextColor3","Accent");bind(timeoutButton,"Font","Medium",true)
-    local profileStatus=label(profilePanel,"",UDim2.fromOffset(16,216),UDim2.new(1,-32,0,18),"SubText","Regular",10);profileStatus.ZIndex=61
-    connect(profileClose.MouseButton1Click,function() profilePanel.Visible=false end)
+    local profilePanel=element("Frame",{Name="AdminProfile",Visible=false,Active=true,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.new(0.5,0,0.5,0),Size=UDim2.new(1,-40,0,338),ZIndex=60},root,"Panel")
+    corner(profilePanel,13);local profileOutline=stroke(profilePanel);profileOutline.Transparency=0.35
+    Create("UISizeConstraint",{MaxSize=Vector2.new(420,338),Parent=profilePanel})
+    local profileScale=Create("UIScale",{Scale=1,Parent=profilePanel})
+    local profileHeader=element("Frame",{Position=UDim2.fromOffset(12,12),Size=UDim2.new(1,-24,0,94),ZIndex=61},profilePanel,function() return Theme.Panel:Lerp(Theme.Accent,0.045) end);corner(profileHeader,10)
+    local avatarRim=element("Frame",{Position=UDim2.fromOffset(24,26),Size=UDim2.fromOffset(64,64),ZIndex=62},profilePanel,"Panel");corner(avatarRim,32);local rim=stroke(avatarRim);bind(rim,"Color","Accent");rim.Transparency=0.5
+    local profileAvatar=element("ImageLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(28,30),Size=UDim2.fromOffset(56,56),ZIndex=63},profilePanel);corner(profileAvatar,28)
+    local profileCaption=label(profilePanel,"USER PROFILE",UDim2.fromOffset(104,21),UDim2.new(1,-150,0,13),"SubText","Medium",9);profileCaption.ZIndex=62
+    local profileName=label(profilePanel,"User profile",UDim2.fromOffset(104,38),UDim2.new(1,-148,0,23),"Accent","Medium",16);profileName.ZIndex=62;profileName.TextTruncate=Enum.TextTruncate.AtEnd
+    local profileDetails=label(profilePanel,"",UDim2.fromOffset(104,66),UDim2.new(1,-128,0,34),"SubText","Regular",11);profileDetails.ZIndex=62;profileDetails.TextWrapped=true;profileDetails.TextYAlignment=Enum.TextYAlignment.Top
+    local profileClose=element("TextButton",{Text="×",TextSize=20,AutoButtonColor=false,BackgroundTransparency=1,Position=UDim2.new(1,-40,0,17),Size=UDim2.fromOffset(26,26),ZIndex=63},profilePanel);bind(profileClose,"TextColor3","SubText");corner(profileClose,6)
+    local gameCard=element("Frame",{Position=UDim2.fromOffset(16,118),Size=UDim2.new(1,-32,0,56),ZIndex=61},profilePanel,"Button");corner(gameCard,8)
+    local gameCaption=label(gameCard,"CURRENT GAME",UDim2.fromOffset(12,7),UDim2.new(1,-24,0,13),"SubText","Medium",9);gameCaption.ZIndex=62
+    local profileGame=label(gameCard,"",UDim2.fromOffset(12,25),UDim2.new(1,-24,0,20),"Text","Medium",13);profileGame.Name="ProfileGame";profileGame.ZIndex=62;profileGame.TextTruncate=Enum.TextTruncate.AtEnd
+    local moderationCaption=label(profilePanel,"CHAT MODERATION",UDim2.fromOffset(20,190),UDim2.new(1,-40,0,14),"SubText","Medium",9);moderationCaption.ZIndex=61
+    local durationInput=element("TextBox",{Name="TimeoutDuration",Text="",PlaceholderText="Duration - 1s / 1m / 1h / 1d",TextSize=12,ClearTextOnFocus=false,Position=UDim2.fromOffset(16,216),Size=UDim2.new(1,-32,0,34),ZIndex=61},profilePanel,"Button");corner(durationInput,7);bind(durationInput,"TextColor3","Text");bind(durationInput,"PlaceholderColor3","SubText");bind(durationInput,"Font","Regular",true)
+    local timeoutButton=element("TextButton",{Name="ProfileTimeout",Text="Timeout user",TextSize=12,AutoButtonColor=false,Position=UDim2.fromOffset(16,260),Size=UDim2.new(1,-32,0,36),ZIndex=61},profilePanel,"Button");corner(timeoutButton,7);bind(timeoutButton,"TextColor3","Accent");bind(timeoutButton,"Font","Medium",true)
+    local profileStatus=label(profilePanel,"",UDim2.fromOffset(20,306),UDim2.new(1,-40,0,17),"SubText","Regular",10);profileStatus.Name="ProfileStatus";profileStatus.ZIndex=61
+    local function timeoutState(seconds)
+        chat._profileTimeoutUntil=os.clock()+math.max(0,tonumber(seconds) or 0)
+        timeoutButton.Text=seconds>0 and "Untimeout user" or "Timeout user"
+        durationInput.TextEditable=seconds<=0;durationInput.Text="";durationInput.PlaceholderText=seconds>0 and ("Timeout active - "..math.ceil(seconds).."s remaining") or "Duration - 1s / 1m / 1h / 1d"
+    end
+    connect(profileClose.MouseButton1Click,function() profilePanel.Visible=false;chat._profileRequest=(chat._profileRequest or 0)+1 end)
+    connect(profileClose.MouseEnter,function() profileClose.BackgroundTransparency=0.15;bind(profileClose,"BackgroundColor3","Hover") end)
+    connect(profileClose.MouseLeave,function() profileClose.BackgroundTransparency=1 end)
     connect(timeoutButton.MouseEnter,function() bind(timeoutButton,"BackgroundColor3","Hover") end)
     connect(timeoutButton.MouseLeave,function() bind(timeoutButton,"BackgroundColor3","Button") end)
     function chat:OpenProfile(id)
         if not self.IsAdmin or not self._transport or not self._transport.Admin then return end
-        self._profileRequest=(self._profileRequest or 0)+1;local request=self._profileRequest;self._profileMessage=id
-        profilePanel.Visible=true;profileName.Text="Loading...";profileDetails.Text="";profileStatus.Text="";profileAvatar.Image="";durationInput.Text=""
+        self._profileRequest=(self._profileRequest or 0)+1;local request=self._profileRequest;self._profileMessage=id;self._profileLoaded=false;self._profileBusy=false
+        profilePanel.Visible=true;profileScale.Scale=0.96;profilePanel.Position=UDim2.new(0.5,0,0.5,8);T(profileScale,0.18,{Scale=1}):Play();T(profilePanel,0.18,{Position=UDim2.new(0.5,0,0.5,0)}):Play()
+        profileName.Text="Loading...";profileDetails.Text="";profileGame.Text="Loading...";profileStatus.Text="";profileAvatar.Image="";timeoutState(0)
         task.spawn(function()
             local ok,result=pcall(self._transport.Admin,self._transport,"profile",{id=tostring(id)})
             if self._destroyed or self._profileRequest~=request then return end
-            if not ok or not result or type(result.profile)~="table" then profileName.Text="Profile unavailable";return end
-            local user=result.profile;profileName.Text=tostring(user.DisplayName or user.Username);profileAvatar.Image="rbxthumb://type=AvatarHeadShot&id="..tostring(user.UserId).."&w=150&h=150"
-            profileDetails.Text="@"..tostring(user.Username).." - "..tostring(user.UserId).."\nGame - "..(user.Game and tostring(user.Game.Name or user.Game.PlaceId or "Unknown") or "Not available").." (reported)"
+            if not ok or not result or type(result.profile)~="table" then profileName.Text="Profile unavailable";profileGame.Text="Not available";return end
+            local user=result.profile;self._profileLoaded=true;profileName.Text=tostring(user.DisplayName or user.Username);profileAvatar.Image="rbxthumb://type=AvatarHeadShot&id="..tostring(user.UserId).."&w=150&h=150"
+            profileDetails.Text="@"..tostring(user.Username).."\nUser ID - "..tostring(user.UserId)
+            profileGame.Text=user.Game and tostring(user.Game.Name or user.Game.PlaceId or "Unknown") or "Not available"
+            timeoutState(tonumber(user.TimeoutRemaining) or 0)
         end)
     end
     connect(timeoutButton.MouseButton1Click,function()
-        local value=durationInput.Text:match("^%s*(.-)%s*$");if not value:match("^[1-9]%d*[smhd]$") then profileStatus.Text="Use a number and s, m, h or d";return end
-        local id=chat._profileMessage;profileStatus.Text="Applying timeout..."
-        task.spawn(function() local ok,result=pcall(chat._transport.Admin,chat._transport,"timeout",{id=tostring(id),duration=value});if not chat._destroyed and chat._profileMessage==id then profileStatus.Text=ok and result and "User timed out - "..value or "Timeout failed - Try again" end end)
+        if not chat._profileLoaded or chat._profileBusy then return end
+        local removing=(chat._profileTimeoutUntil or 0)>os.clock()
+        local value=durationInput.Text:match("^%s*(.-)%s*$")
+        if not removing and not value:match("^[1-9]%d*[smhd]$") then timeoutState(0);profileStatus.Text="Use a number and s, m, h or d";return end
+        local id,request=chat._profileMessage,chat._profileRequest;chat._profileBusy=true;profileStatus.Text=removing and "Removing timeout..." or "Applying timeout..."
+        task.spawn(function()
+            local ok,result=pcall(chat._transport.Admin,chat._transport,removing and "untimeout" or "timeout",{id=tostring(id),duration=not removing and value or nil})
+            if chat._destroyed or chat._profileRequest~=request then return end
+            chat._profileBusy=false
+            if ok and result then timeoutState(removing and 0 or math.max(1,((tonumber(result.expires) or os.time()*1000)-os.time()*1000)/1000));profileStatus.Text=removing and "Timeout removed" or "User timed out - "..value
+            else profileStatus.Text="Could not update timeout - Try again" end
+        end)
     end)
     local settingsHovered=false
     local function styleSettingsButton()
@@ -14469,11 +14627,11 @@ function Library:_createGlobalChat(window, category, options)
         local bubbleHeight=28+bodyHeight+(inline and 9 or 25)+quoted
         row.Frame.Size = UDim2.new(1,-4,0,bubbleHeight+2)
         row.Bubble.Size = UDim2.new(0,bubbleWidth,0,bubbleHeight)
-        if row.Badge then
+        if row.Badge and row.Message.Admin then
             local nameWidth=math.max(1,math.min(nameBounds.X,bubbleWidth-64))
             row.Sender.Size=UDim2.fromOffset(nameWidth,17)
             row.Badge.Position=UDim2.fromOffset(16+nameWidth,9)
-        end
+        else row.Sender.Size=UDim2.new(1,-46,0,17) end
         row.Bubble.Position = row.Own and UDim2.new(1,-bubbleWidth-44,0,1) or UDim2.fromOffset(44,1)
         row.Avatar.Position=row.Own and UDim2.new(1,-34,1,-38) or UDim2.new(0,2,1,-38)
         row.AvatarPlate.Position=row.Own and UDim2.new(1,-36,1,-40) or UDim2.new(0,0,1,-40)
@@ -14485,6 +14643,23 @@ function Library:_createGlobalChat(window, category, options)
         row.Body.Size = UDim2.new(1,-24-(inline and timeWidth+12 or 0),0,bodyHeight)
         row.Clock.Size=UDim2.fromOffset(timeWidth+2,14)
         row.Clock.Position=UDim2.new(1,-timeWidth-12,1,-22)
+    end
+    function chat:ApplyBadgeUpdates(updates)
+        if self._destroyed or type(updates)~="table" then return end
+        local values={};for _,update in ipairs(updates) do if update.Id and type(update.Admin)=="boolean" then values[tostring(update.Id)]=update.Admin end end
+        for _,row in ipairs(rows) do
+            local enabled=values[row.Message.Id]
+            if enabled~=nil and row.Own and self._badgeSyncing then enabled=self.AdminBadge and self.IsAdmin==true end
+            if enabled~=nil and (row.Message.Admin~=enabled or enabled and not row.Badge or row.Badge and row.Badge.Visible~=enabled) then
+                row.Message.Admin=enabled
+                if enabled and not row.Badge then
+                    row.Badge=element("ImageLabel",{Name="AdminBadge",BackgroundTransparency=1,Size=UDim2.fromOffset(14,14),ZIndex=5},row.Bubble)
+                    Library:ApplyIcon(row.Badge,"shield-user");bind(row.Badge,"ImageColor3","Accent")
+                end
+                if row.Badge then row.Badge.Visible=enabled end
+                measure(row)
+            end
+        end
     end
     local function messageTime(timestamp)
         local ok,parts=pcall(function() return DateTime.fromUnixTimestamp(timestamp):ToLocalTime() end)
@@ -14523,6 +14698,7 @@ function Library:_createGlobalChat(window, category, options)
             else bindings[node] = nil end
         end
         for _, row in ipairs(rows) do measure(row) end
+        if self._announcementOverlay then self._announcementOverlay:Relayout() end
     end
     function chat:SetStatus(value,details)
         if self._destroyed then return end
@@ -15041,6 +15217,7 @@ function Library:_createGlobalChat(window, category, options)
     function chat:Destroy()
         if self._destroyed then return end
         self._destroyed=true; self._generation=self._generation+1
+        if self._announcementOverlay then self._announcementOverlay:Destroy();self._announcementOverlay=nil end
         if self._notifySound then self._notifySound:Destroy();self._notifySound=nil end
         connectionVersion=connectionVersion+1;stopLockAnimation()
         closeTransport(self._subscription)
@@ -15120,7 +15297,10 @@ function Library:_createGlobalChat(window, category, options)
     if options.Transport then chat:SetTransport(options.Transport)
     elseif options.Endpoint then
         chat:SetTransport(self:CreateChatTransport({Endpoint=options.Endpoint,AccessKey=options.AccessKey,GetAccessKey=options.GetAccessKey,Request=options.Request,AllowLocalhost=options.AllowLocalhost,InitialHistoryLimit=options.InitialHistoryLimit,
+            OnAnnouncement=function(packet) if not chat._destroyed then chat:ShowAnnouncement(packet) end end,
             OnTimeout=function(seconds) if not chat._destroyed then chat._timeoutUntil=seconds>0 and os.clock()+seconds or nil end end,
+            OnBadgeUpdates=function(updates) if not chat._destroyed then chat:ApplyBadgeUpdates(updates) end end,
+            OnBadgeState=function(enabled) if not chat._destroyed and not chat._badgeSyncing then chat:SetAdminBadge(enabled,false) end end,
             OnAdmin=function(enabled) if not chat._destroyed then chat:SetAdmin(enabled) end end,
             OnSettings=function(value) if not chat._destroyed then chat:SetServerSettings(value) end end,
             OnTyping=function(users) if not chat._destroyed then chat:SetTypingUsers(users) end end,
