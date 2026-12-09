@@ -13912,7 +13912,6 @@ function Library:CreateChatTransport(options)
     local function call(path, method, data, authenticated, timeout)
         local headers = {["Content-Type"]="application/json"}
         if authenticated and token then headers.Authorization="Bearer "..token end
-        local adminEpoch=adapter._adminEpoch or 0
         local requestData={Url=endpoint..path,Method=method,Headers=headers,Timeout=timeout or 25}
         if data then requestData.Body=HttpService:JSONEncode(data) end
         local ok,response=pcall(requester,requestData)
@@ -13929,7 +13928,7 @@ function Library:CreateChatTransport(options)
             end
         end
         if status==200 and type(result.timeoutRemaining)=="number" and type(options.OnTimeout)=="function" then pcall(options.OnTimeout,result.timeoutRemaining) end
-        if status==200 and adminEpoch==(adapter._adminEpoch or 0) and type(result.admin)=="boolean" and type(options.OnAdmin)=="function" then pcall(options.OnAdmin,result.admin) end
+        if status==200 and type(result.admin)=="boolean" and type(options.OnAdmin)=="function" then pcall(options.OnAdmin,result.admin) end
         return status,result
     end
     local function session(generation)
@@ -13953,11 +13952,6 @@ function Library:CreateChatTransport(options)
             if type(data.token)~="string" or not data.token:match("^[%w_-]+$") or #data.token~=43 or type(data.expiresAt)~="number" then error("invalid_session",0) end
             if adapter._generation~=generation then return false end
             token,expiresAt=data.token,data.expiresAt
-            if adapter._adminKey then
-                adapter._adminEpoch=(adapter._adminEpoch or 0)+1
-                local auth=call("/v1/admin/auth","POST",{key=adapter._adminKey},true,8)
-                if auth==403 then adapter._adminKey=nil;if type(options.OnAdmin)=="function" then pcall(options.OnAdmin,false) end end
-            end
             adapter.Profile=data.profile
             adapter._freshSession=true
             return true
@@ -14082,10 +14076,8 @@ function Library:CreateChatTransport(options)
     end
     function adapter:Admin(action,data)
         if not session(self._generation) then return false,"reconnecting" end
-        if action=="auth" then self._adminEpoch=(self._adminEpoch or 0)+1 end
         local status,result=call("/v1/admin/"..action,"POST",data,true,10)
-        if action=="auth" and status==200 then self._adminKey=data.key end
-        if status==403 and action~="auth" then self._adminKey=nil;if type(options.OnAdmin)=="function" then pcall(options.OnAdmin,false) end end
+        if status==403 then if type(options.OnAdmin)=="function" then pcall(options.OnAdmin,false) end end
         return status==200 and result or false,result.error
     end
     function adapter:Delete(id)
@@ -14278,7 +14270,7 @@ function Library:_createGlobalChat(window, category, options)
         local dot=element("Frame",{BorderSizePixel=0,Position=UDim2.fromOffset(6+(i-1)*6,15),Size=UDim2.fromOffset(3,3)},settingsButton,"SubText")
         corner(dot,2)
     end
-    local settingsMenu=element("Frame",{Name="ChatSettingsMenu",Visible=false,Position=UDim2.new(0,12,1,-256),Size=UDim2.fromOffset(230,196),ZIndex=30},root,"Panel")
+    local settingsMenu=element("Frame",{Name="ChatSettingsMenu",Visible=false,Position=UDim2.new(0,12,1,-158),Size=UDim2.fromOffset(230,98),ZIndex=30},root,"Panel")
     corner(settingsMenu,9);stroke(settingsMenu)
     local settingsTitle=label(settingsMenu,"Chat settings",UDim2.fromOffset(12,7),UDim2.new(1,-24,0,16),"SubText","Medium",11)
     settingsTitle.ZIndex=31
@@ -14319,24 +14311,16 @@ function Library:_createGlobalChat(window, category, options)
     connect(soundButton.MouseButton1Click,function() chat:SetNotifySound(not chat.NotifySoundEnabled) end)
     connect(soundButton.MouseEnter,function() soundButton.BackgroundTransparency=0.1;bind(soundButton,"BackgroundColor3","Hover") end)
     connect(soundButton.MouseLeave,function() soundButton.BackgroundTransparency=1;bind(soundButton,"BackgroundColor3","Panel") end)
-    local privacyNote=label(settingsMenu,"Hidden in chat; staff logs retain identity.",UDim2.fromOffset(12,174),UDim2.new(1,-24,0,14),"SubText","Regular",9)
-    privacyNote.ZIndex=32;privacyNote:SetAttribute("DendriteNoTranslate",true)
     chat.AdminBadge=true
     local adminBadge=element("TextButton",{Name="AdminBadgeToggle",Visible=false,Text="Admin Badge - On",TextSize=12,AutoButtonColor=false,BackgroundTransparency=1,Position=UDim2.fromOffset(6,93),Size=UDim2.new(1,-12,0,30),ZIndex=31},settingsMenu)
     bind(adminBadge,"TextColor3","Text");bind(adminBadge,"Font","Medium",true);corner(adminBadge,5)
-    local adminKey=element("TextBox",{Name="AdminKey",PlaceholderText="Private admin key",Text="",TextSize=11,ClearTextOnFocus=false,BackgroundTransparency=0.3,Position=UDim2.fromOffset(12,133),Size=UDim2.new(1,-24,0,28),ZIndex=31},settingsMenu,"Button")
-    corner(adminKey,5);bind(adminKey,"TextColor3","Text");bind(adminKey,"PlaceholderColor3","SubText");bind(adminKey,"Font","Regular",true)
     function chat:SetAdmin(enabled)
-        self.IsAdmin=enabled==true;adminBadge.Visible=self.IsAdmin;adminKey.PlaceholderText=self.IsAdmin and "Admin unlocked - Replace key" or "Private admin key"
+        self.IsAdmin=enabled==true;adminBadge.Visible=self.IsAdmin
+        settingsMenu.Size=UDim2.fromOffset(230,self.IsAdmin and 130 or 98);settingsMenu.Position=UDim2.new(0,12,1,self.IsAdmin and -190 or -158)
     end
     connect(adminBadge.MouseButton1Click,function() chat.AdminBadge=not chat.AdminBadge;adminBadge.Text="Admin Badge - "..(chat.AdminBadge and "On" or "Off");if chat._transport then chat._transport.AdminBadge=chat.AdminBadge end end)
     connect(adminBadge.MouseEnter,function() adminBadge.BackgroundTransparency=0.1;bind(adminBadge,"BackgroundColor3","Hover") end)
     connect(adminBadge.MouseLeave,function() adminBadge.BackgroundTransparency=1 end)
-    connect(adminKey.FocusLost,function()
-        local key=adminKey.Text;adminKey.Text=""
-        if key=="" or not chat._transport or not chat._transport.Admin then return end
-        task.spawn(function() local ok,result=pcall(chat._transport.Admin,chat._transport,"auth",{key=key});if not chat._destroyed then chat:SetAdmin(ok and result~=false);transientHint(chat.IsAdmin and "Admin access unlocked" or "Invalid admin key") end end)
-    end)
     local profilePanel=element("Frame",{Name="AdminProfile",Visible=false,Active=true,AnchorPoint=Vector2.new(0.5,0.5),Position=UDim2.new(0.5,0,0.5,0),Size=UDim2.new(1,-48,0,248),ZIndex=60},root,"Panel")
     corner(profilePanel,12);stroke(profilePanel)
     Create("UISizeConstraint",{MaxSize=Vector2.new(360,248),Parent=profilePanel})
