@@ -5811,11 +5811,9 @@ function Library:CreateLibrary(opts)
                         
                         local t = valueBox.Text
                         
-                        t = t:gsub("[^%d%-]", "")
-                        
-                        local neg = t:match("^%-") and "-" or ""
-                        t = t:gsub("%-", "")
-                        t = neg .. t
+                        -- Luau formats large numbers as e.g. 5e+73. Keep the
+                        -- exponent intact; FocusLost validates and rounds input.
+                        t = t:gsub("[^%deE%+%-%.]", "")
                         if t ~= valueBox.Text then valueBox.Text = t end
                     end)
                     
@@ -14425,15 +14423,14 @@ function Library:_createPollOverlay(chat,bind,connect)
     end
     local stroke=Create("UIStroke",{Thickness=1,Transparency=0.3,Parent=card});bind(stroke,"Color","Stroke")
     local image=node("ImageLabel",{BackgroundTransparency=1,Image="rbxassetid://86429033900670",ScaleType=Enum.ScaleType.Fit,AnchorPoint=Vector2.new(0.5,0),Position=UDim2.new(0.5,0,0,12),ZIndex=4},card)
-    local caption=text(card,"COMMUNITY POLL",11,"Accent");caption.Position=UDim2.fromOffset(56,9);caption.Size=UDim2.new(1,-100,0,16)
-    local identity=text(card,"",9,"SubText");identity.Position=UDim2.fromOffset(56,27);identity.Size=UDim2.new(1,-100,0,12)
+    local caption=text(card,"DENDRITE.CC POLL",12,"Accent");caption.Position=UDim2.fromOffset(16,17);caption.Size=UDim2.new(1,-64,0,16);bind(caption,"Font","Bold",true)
     local collapse=node("TextButton",{Text="−",AutoButtonColor=false,Size=UDim2.fromOffset(28,28),Position=UDim2.new(1,-38,0,10),TextSize=18,ZIndex=5},card,"Button");round(collapse,7);bind(collapse,"TextColor3","Text");bind(collapse,"Font","Medium",true)
     local scroll=node("ScrollingFrame",{Name="PollChoices",BackgroundTransparency=1,ScrollBarThickness=2,CanvasSize=UDim2.fromOffset(0,0),ScrollingDirection=Enum.ScrollingDirection.Y,ClipsDescendants=true,Position=UDim2.fromOffset(14,54),ZIndex=3},card);bind(scroll,"ScrollBarImageColor3","Accent")
     local question=text(scroll,"",15,"Text");question.TextWrapped=true;question.TextYAlignment=Enum.TextYAlignment.Top;bind(question,"Font","Bold",true)
     local footer=text(card,"Choose an option to vote",10,"SubText");footer.Position=UDim2.new(0,16,1,-29);footer.Size=UDim2.new(1,-104,0,18);footer.TextTruncate=Enum.TextTruncate.AtEnd
     local countdown=text(card,"",10,"SubText");countdown.TextXAlignment=Enum.TextXAlignment.Right;countdown.Position=UDim2.new(1,-84,1,-29);countdown.Size=UDim2.fromOffset(68,18)
     local close=node("TextButton",{Name="PollPersonalClose",Text="Close",Visible=false,AutoButtonColor=false,AnchorPoint=Vector2.new(0.5,1),Size=UDim2.fromOffset(120,32),Position=UDim2.new(0.5,0,1,-12),TextSize=13,ZIndex=5},card,"Button");round(close,9);bind(close,"TextColor3","Text");bind(close,"Font","Medium",true)
-    local closeStroke=Create("UIStroke",{Thickness=1,Transparency=0.4,Parent=close});bind(closeStroke,"Color","Accent")
+    local closeStroke=Create("UIStroke",{ApplyStrokeMode=Enum.ApplyStrokeMode.Border,Thickness=1.25,Transparency=0.15,Parent=close});bind(closeStroke,"Color",function() return overlay._closeHovered and Theme.Accent or Theme.Stroke end)
     local progress=node("Frame",{Size=UDim2.new(1,0,0,2),Position=UDim2.new(0,0,1,-2),ZIndex=4},card,"Accent")
     local function updateFooter()
         if not overlay.Poll then return end
@@ -14465,32 +14462,31 @@ function Library:_createPollOverlay(chat,bind,connect)
         local viewport=layer.AbsoluteSize;if viewport.X<100 or viewport.Y<100 then viewport=Vector2.new(800,600) end
         local mobile=(UserInputService.TouchEnabled and not UserInputService.MouseEnabled) or UserInputService.KeyboardEnabled==false
         local width=math.min(mobile and 380 or 560,viewport.X-(mobile and 24 or 32));local inner=width-28
-        local portrait=mobile and (viewport.Y<500 and 64 or 88) or (viewport.Y<600 and 96 or 144)
-        local questionSize=mobile and 15 or 18;local choiceSize=mobile and 13 or 15
+        local portrait=mobile and (viewport.Y<500 and 64 or 88) or (viewport.Y<600 and 64 or 80)
+        local questionSize=mobile and 15 or 17;local choiceSize=mobile and 13 or 15
         local top=math.clamp(viewport.Y*0.065,mobile and 12 or 24,mobile and 32 or 62);self.Top=top
-        local bodyTop=portrait+68
+        local bodyTop=portrait+44
         image.Size=UDim2.fromOffset(portrait,portrait);image.Visible=not self._collapsed
         caption.TextXAlignment=self._collapsed and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center
-        identity.TextXAlignment=caption.TextXAlignment
-        caption.Position=UDim2.fromOffset(16,self._collapsed and 8 or portrait+24);caption.Size=UDim2.new(1,self._collapsed and -64 or -32,0,16)
-        identity.Position=UDim2.fromOffset(16,self._collapsed and 27 or portrait+43);identity.Size=UDim2.new(1,self._collapsed and -64 or -32,0,12)
+        caption.Position=UDim2.fromOffset(16,self._collapsed and 17 or portrait+22);caption.Size=UDim2.new(1,self._collapsed and -64 or -32,0,16)
         question.TextSize=questionSize;footer.TextSize=mobile and 10 or 11;countdown.TextSize=mobile and 10 or 11
         local qBounds=TextService:GetTextSize(self.Poll.Question,questionSize,Fonts.Bold,Vector2.new(math.max(40,inner-4),10000))
-        local y=qBounds.Y+14;question.Size=UDim2.new(1,-4,0,qBounds.Y+2)
+        local y=qBounds.Y+10;question.Size=UDim2.new(1,-4,0,qBounds.Y+2)
         for index,row in ipairs(self.Rows) do
             local option=self.Poll.Options[index];row.Button.Visible=option~=nil
             if option then
                 row.Label.TextSize=choiceSize
-                local bounds=TextService:GetTextSize(row.Label.Text,choiceSize,Fonts.Medium,Vector2.new(math.max(30,inner-100),10000));local height=math.max(mobile and 46 or 56,bounds.Y+16)
-                row.Button.Position=UDim2.fromOffset(0,y);row.Button.Size=UDim2.new(1,-4,0,height);row.Label.Size=UDim2.new(1,-94,1,-12);y=y+height+8
+                local bounds=TextService:GetTextSize(row.Label.Text,choiceSize,Fonts.Medium,Vector2.new(math.max(30,inner-100),10000));local height=math.max(46,bounds.Y+16)
+                row.Button.Position=UDim2.fromOffset(0,y);row.Button.Size=UDim2.new(1,-4,0,height);row.Label.Size=UDim2.new(1,-94,1,-12);y=y+height+6
             end
         end
-        local available=math.max(100,viewport.Y-top-16);if mobile then available=math.min(available,math.max(140,viewport.Y*0.8)) end
-        local canClose=self.Poll.Choice>0 and not self._busy;local bottom=canClose and 88 or 44
+        local available=math.max(100,viewport.Y-top-16)
+        if mobile then available=math.min(available,math.max(140,viewport.Y*0.8)) else available=math.min(available,480,math.max(240,viewport.Y*0.62)) end
+        local canClose=self.Poll.Choice>0 and not self._busy;local bottom=canClose and 80 or 40
         local height=self._collapsed and 50 or math.min(y+bodyTop+bottom,available)
         card.Size=UDim2.fromOffset(width,height);card.Position=UDim2.new(0.5,0,0,top)
         scroll.Position=UDim2.fromOffset(14,bodyTop);scroll.Size=UDim2.new(1,-28,0,math.max(20,height-bodyTop-bottom));scroll.CanvasSize=UDim2.fromOffset(0,y)
-        footer.Position=UDim2.new(0,16,1,canClose and -76 or -29);countdown.Position=UDim2.new(1,-84,1,canClose and -76 or -29)
+        footer.Position=UDim2.new(0,16,1,canClose and -68 or -27);countdown.Position=UDim2.new(1,-84,1,canClose and -68 or -27)
         close.Visible=canClose and not self._collapsed
         scroll.Visible=not self._collapsed;footer.Visible=not self._collapsed;countdown.Visible=not self._collapsed;progress.Visible=not self._collapsed;collapse.Text=self._collapsed and "+" or "−"
     end
@@ -14512,7 +14508,7 @@ function Library:_createPollOverlay(chat,bind,connect)
         self.Poll={Id=packet.Id,Question=packet.Question,Options=packet.Options,Choice=math.clamp(math.floor(tonumber(packet.Choice) or 0),0,#packet.Options),Total=math.max(0,tonumber(packet.Total) or 0)}
         self._deadline=os.clock()+remaining;self._duration=math.max(1,((tonumber(packet.ExpiresAt) or 0)-(tonumber(packet.CreatedAt) or 0))/1000)
         if fresh then self._busy=false;self._collapsed=false;self._error=nil;scroll.CanvasPosition=Vector2.new(0,0) end
-        question.Text=packet.Question;identity.Text=packet.Id
+        question.Text=packet.Question
         for index,row in ipairs(self.Rows) do
             local option=packet.Options[index]
             if option then
@@ -14535,8 +14531,8 @@ function Library:_createPollOverlay(chat,bind,connect)
         if overlay._destroyed or overlay._busy or not overlay.Poll or overlay.Poll.Choice<=0 then return end
         overlay._dismissedId=overlay.Poll.Id;overlay:Hide()
     end)
-    connect(close.MouseEnter,function() if not overlay._destroyed then T(close,0.12,{BackgroundColor3=Theme.Button:Lerp(Theme.Text,0.045)}):Play() end end)
-    connect(close.MouseLeave,function() if not overlay._destroyed then T(close,0.12,{BackgroundColor3=Theme.Button}):Play() end end)
+    connect(close.MouseEnter,function() if not overlay._destroyed then overlay._closeHovered=true;T(close,0.12,{BackgroundColor3=Theme.Button:Lerp(Theme.Text,0.045)}):Play();T(closeStroke,0.12,{Color=Theme.Accent,Transparency=0.05}):Play() end end)
+    connect(close.MouseLeave,function() if not overlay._destroyed then overlay._closeHovered=false;T(close,0.12,{BackgroundColor3=Theme.Button}):Play();T(closeStroke,0.12,{Color=Theme.Stroke,Transparency=0.15}):Play() end end)
     connect(layer:GetPropertyChangedSignal("AbsoluteSize"),function() overlay:Relayout() end)
     overlay._clock=task.spawn(function()
         while not overlay._destroyed do
