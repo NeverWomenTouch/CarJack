@@ -14402,7 +14402,7 @@ function Library:_createAnnouncementOverlay(chat,bind,connect)
 end
 
 function Library:_createPollOverlay(chat,bind,connect)
-    local overlay={_destroyed=false,_busy=false,_collapsed=false,Rows={}}
+    local overlay={_destroyed=false,_busy=false,_collapsed=false,_animations={},Rows={}}
     local function node(kind,props,parent,role)
         props.Parent=parent;props.BorderSizePixel=0
         local value=Create(kind,props);if role then bind(value,"BackgroundColor3",role) end;return value
@@ -14413,9 +14413,18 @@ function Library:_createPollOverlay(chat,bind,connect)
         bind(label,"TextColor3",role or "Text");bind(label,"Font","Medium",true);label:SetAttribute("DendriteNoTranslate",true);return label
     end
     local layer=node("Frame",{Name="GlobalPollOverlay",Visible=false,BackgroundTransparency=1,Size=UDim2.new(1,0,1,0),ZIndex=29990},self._rootGui or chat.Page._frame)
-    local card=node("CanvasGroup",{Name="GlobalPoll",GroupTransparency=1,AnchorPoint=Vector2.new(1,1),Position=UDim2.new(1,-16,1,-16),ClipsDescendants=true,ZIndex=2},layer,"Panel");round(card,14)
+    local card=node("CanvasGroup",{Name="GlobalPoll",GroupTransparency=1,AnchorPoint=Vector2.new(0.5,0),Position=UDim2.new(0.5,0,0,24),ClipsDescendants=true,ZIndex=2},layer,"Panel");round(card,14)
+    local scale=Create("UIScale",{Scale=1,Parent=card})
+    local function animate(target,duration,properties,easing,direction)
+        local tween=TweenService:Create(target,TweenInfo.new(duration,easing or Enum.EasingStyle.Quad,direction or Enum.EasingDirection.Out),properties)
+        overlay._animations[#overlay._animations+1]=tween;tween:Play();return tween
+    end
+    local function stopAnimations()
+        for _,tween in ipairs(overlay._animations) do tween:Cancel() end;overlay._animations={}
+        if overlay._hideTask and task.cancel then pcall(task.cancel,overlay._hideTask) end;overlay._hideTask=nil
+    end
     local stroke=Create("UIStroke",{Thickness=1,Transparency=0.3,Parent=card});bind(stroke,"Color","Stroke")
-    node("ImageLabel",{BackgroundTransparency=1,Image="rbxassetid://86429033900670",ScaleType=Enum.ScaleType.Fit,Size=UDim2.fromOffset(40,40),Position=UDim2.fromOffset(8,4),ZIndex=4},card)
+    local image=node("ImageLabel",{BackgroundTransparency=1,Image="rbxassetid://86429033900670",ScaleType=Enum.ScaleType.Fit,AnchorPoint=Vector2.new(0.5,0),Position=UDim2.new(0.5,0,0,12),ZIndex=4},card)
     local caption=text(card,"COMMUNITY POLL",11,"Accent");caption.Position=UDim2.fromOffset(56,9);caption.Size=UDim2.new(1,-100,0,16)
     local identity=text(card,"",9,"SubText");identity.Position=UDim2.fromOffset(56,27);identity.Size=UDim2.new(1,-100,0,12)
     local collapse=node("TextButton",{Text="−",AutoButtonColor=false,Size=UDim2.fromOffset(28,28),Position=UDim2.new(1,-38,0,10),TextSize=18,ZIndex=5},card,"Button");round(collapse,7);bind(collapse,"TextColor3","Text");bind(collapse,"Font","Medium",true)
@@ -14423,10 +14432,13 @@ function Library:_createPollOverlay(chat,bind,connect)
     local question=text(scroll,"",15,"Text");question.TextWrapped=true;question.TextYAlignment=Enum.TextYAlignment.Top;bind(question,"Font","Bold",true)
     local footer=text(card,"Choose an option to vote",10,"SubText");footer.Position=UDim2.new(0,16,1,-29);footer.Size=UDim2.new(1,-104,0,18);footer.TextTruncate=Enum.TextTruncate.AtEnd
     local countdown=text(card,"",10,"SubText");countdown.TextXAlignment=Enum.TextXAlignment.Right;countdown.Position=UDim2.new(1,-84,1,-29);countdown.Size=UDim2.fromOffset(68,18)
+    local close=node("TextButton",{Name="PollPersonalClose",Text="Close",Visible=false,AutoButtonColor=false,AnchorPoint=Vector2.new(0.5,1),Size=UDim2.fromOffset(120,32),Position=UDim2.new(0.5,0,1,-12),TextSize=13,ZIndex=5},card,"Button");round(close,9);bind(close,"TextColor3","Text");bind(close,"Font","Medium",true)
+    local closeStroke=Create("UIStroke",{Thickness=1,Transparency=0.4,Parent=close});bind(closeStroke,"Color","Accent")
     local progress=node("Frame",{Size=UDim2.new(1,0,0,2),Position=UDim2.new(0,0,1,-2),ZIndex=4},card,"Accent")
     local function updateFooter()
         if not overlay.Poll then return end
         footer.Text=overlay._busy and "Submitting vote…" or overlay._error or (overlay.Poll.Choice>0 and "Vote saved · Click another choice to change" or "Choose an option to vote")
+        if overlay.Relayout then overlay:Relayout() end
     end
     for index=1,5 do
         local row={Index=index}
@@ -14451,27 +14463,49 @@ function Library:_createPollOverlay(chat,bind,connect)
     function overlay:Relayout()
         if self._destroyed or not self.Poll then return end
         local viewport=layer.AbsoluteSize;if viewport.X<100 or viewport.Y<100 then viewport=Vector2.new(800,600) end
-        local width=math.min(420,viewport.X-24);local inner=width-28
-        local qBounds=TextService:GetTextSize(self.Poll.Question,15,Fonts.Bold,Vector2.new(math.max(40,inner-4),10000))
+        local mobile=(UserInputService.TouchEnabled and not UserInputService.MouseEnabled) or UserInputService.KeyboardEnabled==false
+        local width=math.min(mobile and 380 or 560,viewport.X-(mobile and 24 or 32));local inner=width-28
+        local portrait=mobile and (viewport.Y<500 and 64 or 88) or (viewport.Y<600 and 96 or 144)
+        local questionSize=mobile and 15 or 18;local choiceSize=mobile and 13 or 15
+        local top=math.clamp(viewport.Y*0.065,mobile and 12 or 24,mobile and 32 or 62);self.Top=top
+        local bodyTop=portrait+68
+        image.Size=UDim2.fromOffset(portrait,portrait);image.Visible=not self._collapsed
+        caption.TextXAlignment=self._collapsed and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center
+        identity.TextXAlignment=caption.TextXAlignment
+        caption.Position=UDim2.fromOffset(16,self._collapsed and 8 or portrait+24);caption.Size=UDim2.new(1,self._collapsed and -64 or -32,0,16)
+        identity.Position=UDim2.fromOffset(16,self._collapsed and 27 or portrait+43);identity.Size=UDim2.new(1,self._collapsed and -64 or -32,0,12)
+        question.TextSize=questionSize;footer.TextSize=mobile and 10 or 11;countdown.TextSize=mobile and 10 or 11
+        local qBounds=TextService:GetTextSize(self.Poll.Question,questionSize,Fonts.Bold,Vector2.new(math.max(40,inner-4),10000))
         local y=qBounds.Y+14;question.Size=UDim2.new(1,-4,0,qBounds.Y+2)
         for index,row in ipairs(self.Rows) do
             local option=self.Poll.Options[index];row.Button.Visible=option~=nil
             if option then
-                local bounds=TextService:GetTextSize(row.Label.Text,13,Fonts.Medium,Vector2.new(math.max(30,inner-100),10000));local height=math.max(46,bounds.Y+16)
+                row.Label.TextSize=choiceSize
+                local bounds=TextService:GetTextSize(row.Label.Text,choiceSize,Fonts.Medium,Vector2.new(math.max(30,inner-100),10000));local height=math.max(mobile and 46 or 56,bounds.Y+16)
                 row.Button.Position=UDim2.fromOffset(0,y);row.Button.Size=UDim2.new(1,-4,0,height);row.Label.Size=UDim2.new(1,-94,1,-12);y=y+height+8
             end
         end
-        local height=self._collapsed and 50 or math.min(y+92,math.max(130,viewport.Y*0.72))
-        card.Size=UDim2.fromOffset(width,height);scroll.Size=UDim2.new(1,-28,0,math.max(20,height-92));scroll.CanvasSize=UDim2.fromOffset(0,y)
+        local available=math.max(100,viewport.Y-top-16);if mobile then available=math.min(available,math.max(140,viewport.Y*0.8)) end
+        local canClose=self.Poll.Choice>0 and not self._busy;local bottom=canClose and 88 or 44
+        local height=self._collapsed and 50 or math.min(y+bodyTop+bottom,available)
+        card.Size=UDim2.fromOffset(width,height);card.Position=UDim2.new(0.5,0,0,top)
+        scroll.Position=UDim2.fromOffset(14,bodyTop);scroll.Size=UDim2.new(1,-28,0,math.max(20,height-bodyTop-bottom));scroll.CanvasSize=UDim2.fromOffset(0,y)
+        footer.Position=UDim2.new(0,16,1,canClose and -76 or -29);countdown.Position=UDim2.new(1,-84,1,canClose and -76 or -29)
+        close.Visible=canClose and not self._collapsed
         scroll.Visible=not self._collapsed;footer.Visible=not self._collapsed;countdown.Visible=not self._collapsed;progress.Visible=not self._collapsed;collapse.Text=self._collapsed and "+" or "−"
     end
     function overlay:Hide()
-        self.Poll=nil;self._busy=false;layer.Visible=false;card.GroupTransparency=1
+        if self._destroyed or not self.Poll then return end
+        stopAnimations();self.Poll=nil;self._busy=false;self._serial=(self._serial or 0)+1;local serial=self._serial
+        animate(card,0.32,{Position=UDim2.new(0.5,0,0,(self.Top or 24)-10),GroupTransparency=1},Enum.EasingStyle.Sine,Enum.EasingDirection.InOut)
+        animate(scale,0.32,{Scale=0.99},Enum.EasingStyle.Sine,Enum.EasingDirection.InOut)
+        self._hideTask=task.delay(0.34,function() if not self._destroyed and self._serial==serial then layer.Visible=false;self._hideTask=nil end end)
     end
     function overlay:Show(packet)
         if self._destroyed then return end
         if type(packet)~="table" then self:Hide();return end
         if type(packet.Id)~="string" or #packet.Id>30 or type(packet.Question)~="string" or #packet.Question>1200 or type(packet.Options)~="table" or #packet.Options<2 or #packet.Options>5 then return end
+        if packet.Id==self._dismissedId then return end
         for _,option in ipairs(packet.Options) do if type(option.Text)~="string" or #option.Text>400 then return end end
         local remaining=math.clamp(tonumber(packet.Remaining) or 0,0,86400);if remaining<=0 then self:Hide();return end
         local fresh=not self.Poll or self.Poll.Id~=packet.Id
@@ -14489,9 +14523,20 @@ function Library:_createPollOverlay(chat,bind,connect)
             end
         end
         updateFooter();self:Relayout();layer.Visible=true
-        if fresh then card.GroupTransparency=1;card.Position=UDim2.new(1,-12,1,0);T(card,0.3,{GroupTransparency=0,Position=UDim2.new(1,-12,1,-12)}):Play() end
+        if fresh then
+            stopAnimations();self._serial=(self._serial or 0)+1;card.GroupTransparency=1;scale.Scale=0.975;card.Position=UDim2.new(0.5,0,0,self.Top-20)
+            animate(card,0.46,{Position=UDim2.new(0.5,0,0,self.Top)},Enum.EasingStyle.Quart)
+            animate(card,0.32,{GroupTransparency=0},Enum.EasingStyle.Sine)
+            animate(scale,0.46,{Scale=1},Enum.EasingStyle.Quart)
+        end
     end
     connect(collapse.Activated,function() overlay._collapsed=not overlay._collapsed;overlay:Relayout() end)
+    connect(close.Activated,function()
+        if overlay._destroyed or overlay._busy or not overlay.Poll or overlay.Poll.Choice<=0 then return end
+        overlay._dismissedId=overlay.Poll.Id;overlay:Hide()
+    end)
+    connect(close.MouseEnter,function() if not overlay._destroyed then T(close,0.12,{BackgroundColor3=Theme.Button:Lerp(Theme.Text,0.045)}):Play() end end)
+    connect(close.MouseLeave,function() if not overlay._destroyed then T(close,0.12,{BackgroundColor3=Theme.Button}):Play() end end)
     connect(layer:GetPropertyChangedSignal("AbsoluteSize"),function() overlay:Relayout() end)
     overlay._clock=task.spawn(function()
         while not overlay._destroyed do
@@ -14506,6 +14551,7 @@ function Library:_createPollOverlay(chat,bind,connect)
     end)
     function overlay:Destroy()
         if self._destroyed then return end;self._destroyed=true
+        stopAnimations()
         if self._clock and task.cancel then pcall(task.cancel,self._clock) end
         for _,row in ipairs(self.Rows) do if row.Tween then row.Tween:Cancel() end end
         layer:Destroy()
