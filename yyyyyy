@@ -14198,11 +14198,13 @@ function Library:CreateChatTransport(options)
             end
         end)
         if type(options.OnActiveUsers)=="function" then task.spawn(function()
+            local after=-1
             while self._generation==generation do
-                local code=0;local currentToken=token
-                if session(generation) and self._generation==generation then currentToken=token;code=call('/v1/stats','GET',nil,true,6) end
-                if code~=200 and self._generation==generation then pcall(options.OnActiveUsers,nil,false);if code==401 and token==currentToken then token=nil;expiresAt=0 end end
-                task.wait(5)
+                local code,data=0,nil;local currentToken=token
+                if session(generation) and self._generation==generation then currentToken=token;code,data=call('/v1/stats?after='..tostring(after)..'&wait=20','GET',nil,true,25) end
+                if code==200 and type(data)=="table" and type(data.activeUsers)=="number" then after=data.activeUsers
+                elseif self._generation==generation then after=-1;pcall(options.OnActiveUsers,nil,false);if code==401 and token==currentToken then token=nil;expiresAt=0 end end
+                task.wait(code==200 and 0.1 or 2)
             end
         end) end
         if type(options.OnAnnouncement)=="function" then task.spawn(function()
@@ -14829,7 +14831,17 @@ function Library:_createGlobalChat(window, category, options)
     local avatarRim=element("Frame",{Position=UDim2.fromOffset(24,26),Size=UDim2.fromOffset(64,64),ZIndex=62},profilePanel,"Panel");corner(avatarRim,32);local rim=stroke(avatarRim);bind(rim,"Color","Accent");rim.Transparency=0.5
     local profileAvatar=element("ImageLabel",{BackgroundTransparency=1,Position=UDim2.fromOffset(28,30),Size=UDim2.fromOffset(56,56),ZIndex=63},profilePanel);corner(profileAvatar,28)
     local profileCaption=label(profilePanel,"USER PROFILE",UDim2.fromOffset(104,21),UDim2.new(1,-150,0,13),"SubText","Medium",9);profileCaption.ZIndex=62
-    local profileName=label(profilePanel,"User profile",UDim2.fromOffset(104,38),UDim2.new(1,-148,0,23),"Accent","Medium",16);profileName.ZIndex=62;profileName.TextTruncate=Enum.TextTruncate.AtEnd
+    local profileName=label(profilePanel,"User profile",UDim2.fromOffset(104,38),UDim2.new(1,-254,0,23),"Accent","Medium",16);profileName.ZIndex=62;profileName.TextTruncate=Enum.TextTruncate.AtEnd
+    local profileOnline={}
+    profileOnline.Frame=element("Frame",{Name="ProfileOnlineStatus",Position=UDim2.new(1,-132,0,43),Size=UDim2.fromOffset(108,22),ZIndex=62},profilePanel,"Button");corner(profileOnline.Frame,6)
+    profileOnline.Dot=element("Frame",{Position=UDim2.fromOffset(7,8),Size=UDim2.fromOffset(6,6),ZIndex=63},profileOnline.Frame,function() return chat._profileOnlineState==true and Theme.Accent or Theme.SubText end);corner(profileOnline.Dot,3)
+    profileOnline.Label=label(profileOnline.Frame,"Status: —",UDim2.fromOffset(18,0),UDim2.new(1,-22,1,0),"SubText","Medium",10);profileOnline.Label.ZIndex=63
+    profileOnline.Apply=function(value)
+        chat._profileOnlineState=type(value)=="boolean" and value or nil
+        if value==false then chat._profileOnlineState=false end
+        profileOnline.Label.Text=value==true and "Status: Online" or value==false and "Status: Offline" or "Status: —"
+        profileOnline.Dot.BackgroundColor3=value==true and Theme.Accent or Theme.SubText
+    end
     local profileDetails=label(profilePanel,"",UDim2.fromOffset(104,66),UDim2.new(1,-128,0,34),"SubText","Regular",11);profileDetails.ZIndex=62;profileDetails.TextWrapped=true;profileDetails.TextYAlignment=Enum.TextYAlignment.Top
     local profileClose=element("TextButton",{Text="×",TextSize=20,AutoButtonColor=false,BackgroundTransparency=1,Position=UDim2.new(1,-40,0,17),Size=UDim2.fromOffset(26,26),ZIndex=63},profilePanel);bind(profileClose,"TextColor3","SubText");corner(profileClose,6)
     local gameCard=element("Frame",{Position=UDim2.fromOffset(16,118),Size=UDim2.new(1,-32,0,56),ZIndex=61},profilePanel,"Button");corner(gameCard,8)
@@ -14853,7 +14865,7 @@ function Library:_createGlobalChat(window, category, options)
         if not self.IsAdmin or not self._transport or not self._transport.Admin then return end
         self._profileRequest=(self._profileRequest or 0)+1;local request=self._profileRequest;self._profileMessage=id;self._profileLoaded=false;self._profileBusy=false
         profilePanel.Visible=true;profileScale.Scale=0.96;profilePanel.Position=UDim2.new(0.5,0,0.5,8);T(profileScale,0.18,{Scale=1}):Play();T(profilePanel,0.18,{Position=UDim2.new(0.5,0,0.5,0)}):Play()
-        profileName.Text="Loading...";profileDetails.Text="";profileGame.Text="Loading...";profileStatus.Text="";profileAvatar.Image="";timeoutState(0)
+        profileName.Text="Loading...";profileDetails.Text="";profileGame.Text="Loading...";profileStatus.Text="";profileAvatar.Image="";profileOnline.Apply(nil);timeoutState(0)
         task.spawn(function()
             local ok,result=pcall(self._transport.Admin,self._transport,"profile",{id=tostring(id)})
             if self._destroyed or self._profileRequest~=request then return end
@@ -14861,7 +14873,15 @@ function Library:_createGlobalChat(window, category, options)
             local user=result.profile;self._profileLoaded=true;profileName.Text=tostring(user.DisplayName or user.Username);profileAvatar.Image="rbxthumb://type=AvatarHeadShot&id="..tostring(user.UserId).."&w=150&h=150"
             profileDetails.Text="@"..tostring(user.Username).."\nUser ID - "..tostring(user.UserId)
             profileGame.Text=user.Game and tostring(user.Game.Name or user.Game.PlaceId or "Unknown") or "Not available"
+            profileOnline.Apply(user.Online)
             timeoutState(tonumber(user.TimeoutRemaining) or 0)
+            while not self._destroyed and self.IsAdmin and self._profileRequest==request and profilePanel.Visible do
+                task.wait(3)
+                if self._destroyed or not self.IsAdmin or self._profileRequest~=request or not profilePanel.Visible then break end
+                local freshOk,fresh=pcall(self._transport.Admin,self._transport,"presence",{id=tostring(id)})
+                if self._destroyed or self._profileRequest~=request or not profilePanel.Visible then break end
+                if freshOk and type(fresh)=="table" and type(fresh.profile)=="table" then profileOnline.Apply(fresh.profile.Online) else profileOnline.Apply(nil) end
+            end
         end)
     end
     connect(timeoutButton.MouseButton1Click,function()
