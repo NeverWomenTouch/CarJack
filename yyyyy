@@ -14422,11 +14422,12 @@ function Library:_createPollOverlay(chat,bind,connect)
         if overlay._hideTask and task.cancel then pcall(task.cancel,overlay._hideTask) end;overlay._hideTask=nil
     end
     local stroke=Create("UIStroke",{Thickness=1,Transparency=0.3,Parent=card});bind(stroke,"Color","Stroke")
-    local image=node("ImageLabel",{BackgroundTransparency=1,Image="rbxassetid://86429033900670",ScaleType=Enum.ScaleType.Fit,AnchorPoint=Vector2.new(0.5,0),Position=UDim2.new(0.5,0,0,12),ZIndex=4},card)
+    local image=node("ImageLabel",{BackgroundTransparency=1,Image="rbxassetid://75597332921655",ScaleType=Enum.ScaleType.Fit,AnchorPoint=Vector2.new(0.5,0),Position=UDim2.new(0.5,0,0,12),ZIndex=4},card)
     local caption=text(card,"DENDRITE.CC POLL",12,"Accent");caption.Position=UDim2.fromOffset(16,17);caption.Size=UDim2.new(1,-64,0,16);bind(caption,"Font","Bold",true)
     local collapse=node("TextButton",{Text="−",AutoButtonColor=false,Size=UDim2.fromOffset(28,28),Position=UDim2.new(1,-38,0,10),TextSize=18,ZIndex=5},card,"Button");round(collapse,7);bind(collapse,"TextColor3","Text");bind(collapse,"Font","Medium",true)
     local scroll=node("ScrollingFrame",{Name="PollChoices",BackgroundTransparency=1,ScrollBarThickness=2,CanvasSize=UDim2.fromOffset(0,0),ScrollingDirection=Enum.ScrollingDirection.Y,ClipsDescendants=true,Position=UDim2.fromOffset(14,54),ZIndex=3},card);bind(scroll,"ScrollBarImageColor3","Accent")
-    local question=text(scroll,"",15,"Text");question.TextWrapped=true;question.TextYAlignment=Enum.TextYAlignment.Top;bind(question,"Font","Bold",true)
+    local questionFrame=node("Frame",{Name="PollQuestionBounds",BackgroundTransparency=1,ClipsDescendants=true,Position=UDim2.fromOffset(0,0),ZIndex=4},scroll)
+    local question=text(questionFrame,"",15,"Text");question.Name="PollQuestion";question.Position=UDim2.fromOffset(4,8);question.TextWrapped=true;question.TextYAlignment=Enum.TextYAlignment.Top;question.ClipsDescendants=true;bind(question,"Font","Bold",true)
     local footer=text(card,"Choose an option to vote",10,"SubText");footer.Position=UDim2.new(0,16,1,-29);footer.Size=UDim2.new(1,-104,0,18);footer.TextTruncate=Enum.TextTruncate.AtEnd
     local countdown=text(card,"",10,"SubText");countdown.TextXAlignment=Enum.TextXAlignment.Right;countdown.Position=UDim2.new(1,-84,1,-29);countdown.Size=UDim2.fromOffset(68,18)
     local close=node("TextButton",{Name="PollPersonalClose",Text="Close",Visible=false,AutoButtonColor=false,AnchorPoint=Vector2.new(0.5,1),Size=UDim2.fromOffset(120,32),Position=UDim2.new(0.5,0,1,-12),TextSize=13,ZIndex=5},card,"Button");round(close,9);bind(close,"TextColor3","Text");bind(close,"Font","Medium",true)
@@ -14458,20 +14459,23 @@ function Library:_createPollOverlay(chat,bind,connect)
         end)
     end
     function overlay:Relayout()
-        if self._destroyed or not self.Poll then return end
+        if self._destroyed or not self.Poll or self._layingOut then return end
+        self._layingOut=true
         local viewport=layer.AbsoluteSize;if viewport.X<100 or viewport.Y<100 then viewport=Vector2.new(800,600) end
         local mobile=(UserInputService.TouchEnabled and not UserInputService.MouseEnabled) or UserInputService.KeyboardEnabled==false
         local width=math.min(mobile and 380 or 560,viewport.X-(mobile and 24 or 32));local inner=width-28
         local portrait=mobile and (viewport.Y<500 and 64 or 88) or (viewport.Y<600 and 64 or 80)
         local questionSize=mobile and 15 or 17;local choiceSize=mobile and 13 or 15
         local top=math.clamp(viewport.Y*0.065,mobile and 12 or 24,mobile and 32 or 62);self.Top=top
-        local bodyTop=portrait+44
+        local bodyTop=portrait+52
         image.Size=UDim2.fromOffset(portrait,portrait);image.Visible=not self._collapsed
         caption.TextXAlignment=self._collapsed and Enum.TextXAlignment.Left or Enum.TextXAlignment.Center
         caption.Position=UDim2.fromOffset(16,self._collapsed and 17 or portrait+22);caption.Size=UDim2.new(1,self._collapsed and -64 or -32,0,16)
         question.TextSize=questionSize;footer.TextSize=mobile and 10 or 11;countdown.TextSize=mobile and 10 or 11
-        local qBounds=TextService:GetTextSize(self.Poll.Question,questionSize,Fonts.Bold,Vector2.new(math.max(40,inner-4),10000))
-        local y=qBounds.Y+10;question.Size=UDim2.new(1,-4,0,qBounds.Y+2)
+        local qBounds=TextService:GetTextSize(self.Poll.Question,questionSize,Fonts.Bold,Vector2.new(math.max(40,inner-12),10000))
+        local rendered=question.TextBounds;local questionHeight=math.max(qBounds.Y,rendered and rendered.Y or 0)
+        questionFrame.Size=UDim2.new(1,-4,0,questionHeight+18);question.Size=UDim2.new(1,-8,0,questionHeight+2)
+        local y=questionHeight+28
         for index,row in ipairs(self.Rows) do
             local option=self.Poll.Options[index];row.Button.Visible=option~=nil
             if option then
@@ -14489,6 +14493,7 @@ function Library:_createPollOverlay(chat,bind,connect)
         footer.Position=UDim2.new(0,16,1,canClose and -68 or -27);countdown.Position=UDim2.new(1,-84,1,canClose and -68 or -27)
         close.Visible=canClose and not self._collapsed
         scroll.Visible=not self._collapsed;footer.Visible=not self._collapsed;countdown.Visible=not self._collapsed;progress.Visible=not self._collapsed;collapse.Text=self._collapsed and "+" or "−"
+        self._layingOut=false
     end
     function overlay:Hide()
         if self._destroyed or not self.Poll then return end
@@ -14534,6 +14539,7 @@ function Library:_createPollOverlay(chat,bind,connect)
     connect(close.MouseEnter,function() if not overlay._destroyed then overlay._closeHovered=true;T(close,0.12,{BackgroundColor3=Theme.Button:Lerp(Theme.Text,0.045)}):Play();T(closeStroke,0.12,{Color=Theme.Accent,Transparency=0.05}):Play() end end)
     connect(close.MouseLeave,function() if not overlay._destroyed then overlay._closeHovered=false;T(close,0.12,{BackgroundColor3=Theme.Button}):Play();T(closeStroke,0.12,{Color=Theme.Stroke,Transparency=0.15}):Play() end end)
     connect(layer:GetPropertyChangedSignal("AbsoluteSize"),function() overlay:Relayout() end)
+    connect(question:GetPropertyChangedSignal("TextBounds"),function() overlay:Relayout() end)
     overlay._clock=task.spawn(function()
         while not overlay._destroyed do
             if overlay.Poll then
