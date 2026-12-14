@@ -2138,14 +2138,9 @@ do
         if not self._keybindScrollFrame then return end
         
         
-        for _, child in pairs(self._keybindScrollFrame:GetChildren()) do
-            if child:IsA("Frame") and child.Name == "KeybindEntry" then
-                child:Destroy()
-            end
-        end
-        
+        self._keybindEntries = self._keybindEntries or {}
+        local visibleEntries = {}
 
-        
         local layoutOrder = 1
         
         
@@ -2199,8 +2194,24 @@ do
                     end
                 end
                 
-                self:_createKeybindEntry(keybindData, layoutOrder)
+                local entry = self._keybindEntries[id]
+                if not entry or entry.Parent ~= self._keybindScrollFrame then
+                    entry = self:_createKeybindEntry(keybindData, layoutOrder)
+                    self._keybindEntries[id] = entry
+                end
+                visibleEntries[id] = true
+                entry.LayoutOrder = layoutOrder
+                entry.NameLabel.Text = keybindData.name
+                entry.KeyContainer.KeyLabel.Text = Library.FormatKeyName(keybindData.key)
+                entry.StatusContainer.BackgroundColor3 = keybindData.active and Theme.Good or Theme.Bad
+                entry.StatusContainer.StatusLabel.Text = keybindData.active and "ON" or "OFF"
                 layoutOrder = layoutOrder + 1
+            end
+        end
+        for id, entry in pairs(self._keybindEntries) do
+            if not visibleEntries[id] then
+                entry:Destroy()
+                self._keybindEntries[id] = nil
             end
         end
     end
@@ -2537,19 +2548,8 @@ do
         end)
         
         
-        task.spawn(function()
-            while self._keybindList and self._keybindList.Parent do
-                task.wait(0.3)
-                if self._keybindListVisible then
-                    self:_updateKeybindDisplay()
-                    
-                    self:_applyKeybindListTransparency(self._keybindListTransparency, 0)
-                end
-            end
-        end)
     end
-    
-    
+
     function Library:_addKeybind(name, key, type, data)
         local id = name .. "_" .. (key or "None") .. "_" .. type
         self._keybinds[id] = {
@@ -2561,6 +2561,7 @@ do
             showInList = data.showInList ~= false,
             keybindObject = data.keybindObject
         }
+        if self._keybindListVisible then self:_updateKeybindDisplay() end
         return id
     end
     
@@ -2569,6 +2570,7 @@ do
             for k, v in pairs(updates) do
                 self._keybinds[id][k] = v
             end
+            if self._keybindListVisible then self:_updateKeybindDisplay() end
         end
     end
     
@@ -2580,6 +2582,7 @@ do
                 return false
             end
             self._keybinds[id].showInList = not self._keybinds[id].showInList
+            if self._keybindListVisible then self:_updateKeybindDisplay() end
             return self._keybinds[id].showInList
         end
         return false
@@ -2588,12 +2591,14 @@ do
     function Library:_removeKeybind(id)
         if self._keybinds[id] then
             self._keybinds[id] = nil
+            if self._keybindListVisible then self:_updateKeybindDisplay() end
         end
     end
     
     
     function Library:ShowKeybindList(visible)
         self._keybindListVisible = (visible == true)
+        if self._keybindListVisible then self:_updateKeybindDisplay() end
         
         if self._keybindListVisible then
             if not self._keybindList or not self._keybindList.Parent then
@@ -9442,7 +9447,7 @@ function Library:CreateLibrary(opts)
                     local keybindId = nil 
                     
                     
-                    local function updateKeybindTracking(updates)
+                    updateKeybindTracking = function(updates)
                         if keybindId and Library._keybinds and Library._keybinds[keybindId] then
                             Library:_updateKeybind(keybindId, updates)
                         end
