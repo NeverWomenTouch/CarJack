@@ -1995,7 +1995,8 @@ do
         local keyContainer = Create("Frame", {
             Name = "KeyContainer",
             Size = UDim2.new(0, 45, 0, 20),
-            Position = UDim2.new(0.4, 5, 0.5, -10),
+            Position = UDim2.new(1, -64, 0.5, -10),
+            AnchorPoint = Vector2.new(1, 0),
             BackgroundColor3 = Theme.Bg,
             BackgroundTransparency = math.clamp((self._keybindListTransparency or 0) * 0.8, 0, 1),
             BorderSizePixel = 0,
@@ -2034,8 +2035,8 @@ do
         
         local statusContainer = Create("Frame", {
             Name = "StatusContainer",
-            Size = UDim2.new(0, 52, 0, 20),
-            Position = UDim2.new(1, -60, 0.5, -10),
+            Size = UDim2.new(0, 44, 0, 20),
+            Position = UDim2.new(1, -52, 0.5, -10),
             BackgroundColor3 = Theme.Bg:Lerp(statusColor, isActive and 0.16 or 0.04),
             BorderSizePixel = 0,
             Parent = entry
@@ -2074,20 +2075,19 @@ do
         })
 
         
-        pcall(function()
-            local textService = SRV("TextService")
-            local textSize = textService:GetTextSize(keyLabel.Text or "", 10, Fonts.Bold, Vector2.new(math.huge, 20))
-            local entryWidth = entry.AbsoluteSize and entry.AbsoluteSize.X or 240
-            
-            local maxAllowed = math.floor(entryWidth * 0.5)
-            local desired = math.ceil(textSize.X + 16)
-            local finalW = math.max(60, math.min(desired, math.max(60, maxAllowed)))
-            keyContainer.Size = UDim2.fromOffset(finalW, 20)
-        end)
-        
-        
-        
-        
+        local function resizeKeyLabel()
+            pcall(function()
+                local textSize = SRV("TextService"):GetTextSize(keyLabel.Text or "", 10, Fonts.Bold, Vector2.new(math.huge, 20))
+                local entryWidth = entry.AbsoluteSize.X
+                local maxAllowed = math.max(24, math.floor(entryWidth * 0.6 - 80))
+                local desired = math.max(32, math.ceil(textSize.X + 16))
+                keyContainer.Size = UDim2.fromOffset(math.min(desired, maxAllowed), 20)
+                keyLabel.TextTruncate = Enum.TextTruncate.AtEnd
+            end)
+        end
+        entry:GetPropertyChangedSignal("AbsoluteSize"):Connect(resizeKeyLabel)
+        keyLabel:GetPropertyChangedSignal("Text"):Connect(resizeKeyLabel)
+        resizeKeyLabel()
 
         return entry
     end
