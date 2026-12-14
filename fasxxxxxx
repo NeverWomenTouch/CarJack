@@ -2029,26 +2029,44 @@ do
         
         local isActive = keybindData.active and true or false
         
-        local statusColor = isActive and Theme.Good or Theme.Bad
+        local statusColor = isActive and Theme.Accent or Theme.SubText
         local statusText = isActive and "ON" or "OFF"
         
         local statusContainer = Create("Frame", {
             Name = "StatusContainer",
-            Size = UDim2.new(0, 32, 0, 18),
-            Position = UDim2.new(1, -38, 0.5, -9),
-            BackgroundColor3 = statusColor,
+            Size = UDim2.new(0, 52, 0, 20),
+            Position = UDim2.new(1, -60, 0.5, -10),
+            BackgroundColor3 = Theme.Bg:Lerp(statusColor, isActive and 0.16 or 0.04),
             BorderSizePixel = 0,
             Parent = entry
         })
         
-        Create("UICorner", {CornerRadius = UDim.new(0, 3), Parent = statusContainer})
+        Create("UICorner", {CornerRadius = UDim.new(0, 6), Parent = statusContainer})
+        Create("UIStroke", {
+            Name = "StatusStroke",
+            Color = statusColor,
+            Thickness = 1,
+            Transparency = isActive and 0.35 or 0.75,
+            Parent = statusContainer
+        })
+        local statusDot = Create("Frame", {
+            Name = "StatusDot",
+            Size = UDim2.fromOffset(5, 5),
+            Position = UDim2.new(0, 8, 0.5, 0),
+            AnchorPoint = Vector2.new(0, 0.5),
+            BackgroundColor3 = statusColor,
+            BorderSizePixel = 0,
+            Parent = statusContainer
+        })
+        Create("UICorner", {CornerRadius = UDim.new(1, 0), Parent = statusDot})
         
         local statusLabel = Create("TextLabel", {
             Name = "StatusLabel",
-            Size = UDim2.new(1, 0, 1, 0),
+            Size = UDim2.new(1, -17, 1, 0),
+            Position = UDim2.fromOffset(15, 0),
             BackgroundTransparency = 1,
             Text = statusText,
-            TextColor3 = Color3.fromRGB(255, 255, 255),
+            TextColor3 = statusColor,
             TextSize = 9,
             Font = Fonts.Bold,
             TextXAlignment = Enum.TextXAlignment.Center,
@@ -2203,8 +2221,14 @@ do
                 entry.LayoutOrder = layoutOrder
                 entry.NameLabel.Text = keybindData.name
                 entry.KeyContainer.KeyLabel.Text = Library.FormatKeyName(keybindData.key)
-                entry.StatusContainer.BackgroundColor3 = keybindData.active and Theme.Good or Theme.Bad
-                entry.StatusContainer.StatusLabel.Text = keybindData.active and "ON" or "OFF"
+                local status = entry.StatusContainer
+                local statusColor = keybindData.active and Theme.Accent or Theme.SubText
+                status.BackgroundColor3 = Theme.Bg:Lerp(statusColor, keybindData.active and 0.16 or 0.04)
+                status.StatusStroke.Color = statusColor
+                status.StatusStroke.Transparency = keybindData.active and 0.35 or 0.75
+                status.StatusDot.BackgroundColor3 = statusColor
+                status.StatusLabel.TextColor3 = statusColor
+                status.StatusLabel.Text = keybindData.active and "ON" or "OFF"
                 layoutOrder = layoutOrder + 1
             end
         end
